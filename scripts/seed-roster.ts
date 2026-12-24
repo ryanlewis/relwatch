@@ -6,7 +6,9 @@
 //
 // Backfilled rows are marked `backfilled = 1`: browsable as history, never
 // triaged, never emailed. That is how the dashboard opens with context rather
-// than with a queue of things that were never news.
+// than with a queue of things that were never news. Re-run against an app that
+// is already seeded, it leaves anything dated since then as news; undated
+// releases it had not seen are filed as history, and the poll log counts them.
 import { BACKFILL_DEPTH, DB_PATH } from "../src/config.js";
 import { Store, type AppKind } from "../src/db.js";
 import { poll } from "../src/poll.js";
@@ -56,9 +58,11 @@ async function main(): Promise<void> {
     console.log(`[seed] backfilling last ${BACKFILL_DEPTH} per app…`);
     const summary = await poll(store, undefined, { backfill: true });
     console.log(
-      `[seed] backfill: ${summary.inserted} rows, ${summary.failed.length} apps failed`,
+      `[seed] backfill: ${summary.inserted} rows, ${summary.failed.length} apps failed, ` +
+        `${summary.notPolled.length} not polled`,
     );
     for (const failure of summary.failed) console.error(`  ${failure.app}: ${failure.error}`);
+    for (const skipped of summary.notPolled) console.error(`  ${skipped.app}: ${skipped.reason}`);
   }
 
   console.log("[seed]", JSON.stringify(store.counts()));

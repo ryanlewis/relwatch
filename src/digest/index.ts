@@ -91,7 +91,7 @@ export async function checkQuiet(
   console.warn(`[watchdog] no completed poll for ${hours}h`);
   const alerted = await alert(
     "relwatch: polling stalled",
-    `No poll cycle has completed for ${hours}h. The scheduler may be wedged or every fetch failing.`,
+    `No poll cycle has completed for ${hours}h. The scheduler may be wedged, every fetch failing, or GitHub rate limiting us.`,
     opts,
   );
   if (!alerted.ok) console.error(`[watchdog] alert failed: ${alerted.error ?? "unknown"}`);

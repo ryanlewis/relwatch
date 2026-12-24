@@ -245,6 +245,22 @@ describe("GitHubSource", () => {
     }
   });
 
+  test.each(["soon", "1e30"])("an unusable reset time (%s) keeps the rate-limit flag", async (reset) => {
+    const source = new GitHubSource();
+    stubFetch(() => ({
+      status: 403,
+      body: "{}",
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset },
+    }));
+
+    const err: unknown = await source.fetch("o/r", {}).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SourceError);
+    if (err instanceof SourceError) {
+      expect(err.rateLimited).toBe(true);
+      expect(err.message).toContain("resets unknown");
+    }
+  });
+
   test("a 403 with quota remaining is an ordinary per-app failure", async () => {
     const source = new GitHubSource();
     stubFetch(() => ({ status: 403, body: "{}", headers: { "x-ratelimit-remaining": "42" } }));
