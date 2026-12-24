@@ -418,6 +418,38 @@ describe("parseFeed", () => {
   });
 });
 
+// ext_id is what the store dedupes on. If a parser change moves one, every
+// release in that feed comes back as news, so these hold the derivation still,
+// oddities included. Do not update an expectation here to make a fix pass.
+describe("parseFeed — ext_id never moves", () => {
+  const rss = (item: string) => `<rss><channel><item>${item}</item></channel></rss>`;
+  const atom = (entry: string) => `<feed><entry>${entry}</entry></feed>`;
+
+  test.each([
+    ["guid over link", rss("<guid>g-1</guid><link>https://x.test/a</link>"), "g-1"],
+    ["guid with an attribute", rss('<guid isPermaLink="false"> g-1 </guid>'), "g-1"],
+    ["guid over id", rss("<guid>g</guid><id>i</id>"), "g"],
+    ["empty guid falls to the link, not the id", rss("<guid/><id>i</id><link>https://x.test/a</link>"), "https://x.test/a"],
+    ["id", atom('<id>tag:x.test,2026:1</id><link href="https://x.test/a"/>'), "tag:x.test,2026:1"],
+    ["link only", rss("<link>https://x.test/a</link>"), "https://x.test/a"],
+    ["relative link only", rss("<link>/a/b</link>"), "/a/b"],
+    ["link normalisation would touch", rss("<link>HTTPS://X.test</link>"), "HTTPS://X.test"],
+    ["non-http link only", rss("<link>mailto:a@x.test</link>"), "mailto:a@x.test"],
+    ["alternate href only", atom('<link rel="self" href="/s"/><link rel="alternate" href="/a"/>'), "/a"],
+    ["self href only", atom('<link rel="self" href="/s"/>'), "/s"],
+    ["numeric entity in a guid", rss("<guid>https://x.test/?a=1&#38;b=2</guid>"), "https://x.test/?a=1&#38;b=2"],
+    ["hex entity in an id", atom("<id>v1&#x2019;s</id>"), "v1&#x2019;s"],
+    ["HTML entity in a guid", rss("<guid>a&nbsp;b&mdash;c</guid>"), "a&nbsp;b&mdash;c"],
+    ["XML entity in a guid", rss("<guid>?a=1&amp;b=2</guid>"), "?a=1&b=2"],
+    ["double-escaped guid", rss("<guid>a&amp;lt;b&amp;#38;c</guid>"), "a&lt;b&#38;c"],
+    ["CDATA guid", rss("<guid><![CDATA[a&#38;b]]></guid>"), "a&#38;b"],
+    ["numeric entity in a link", rss("<link>https://x.test/?a&#38;b</link>"), "https://x.test/?a&#38;b"],
+    ["numeric entity in an href", atom('<link href="https://x.test/?a&#38;b"/>'), "https://x.test/?a&#38;b"],
+  ])("%s", (_name, xml, expected) => {
+    expect(parseFeed(xml, "https://x.test/feed").map((r) => r.ext_id)).toEqual([expected]);
+  });
+});
+
 describe("RssSource", () => {
   test("fetches and parses, returning the ETag", async () => {
     stubFetch(() => ({ body: ATOM, headers: { etag: 'W/"f"' } }));
