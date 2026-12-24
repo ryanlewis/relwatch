@@ -213,6 +213,28 @@ function filed(now: string, hoursAgo: number): string {
   return dayLabel(dayKey(new Date(ms - hoursAgo * 3_600_000).toISOString(), ""), ms);
 }
 
+describe("day sections", () => {
+  test.each([
+    ["Pacific/Auckland", ["2026-07-26", "2026-07-25"]],
+    ["America/Los_Angeles", ["2026-07-25", "2026-07-24"]],
+  ])("follow RW_TZ: %s", (zone, expected) => {
+    // Both came out on the 25th in UTC, so one section would mean RW_TZ is ignored.
+    const code = `
+      import { Store } from "./db.ts";
+      import { handle } from "./web/routes.ts";
+      const store = new Store(":memory:");
+      const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" });
+      for (const at of ["2026-07-25T12:30:00.000Z", "2026-07-25T06:30:00.000Z"]) {
+        store.insertRelease({ app_id: app.id, ext_id: at, tag: at, published_at: at });
+      }
+      const now = Date.parse("2026-07-30T09:00:00Z");
+      const res = await handle(new Request("http://localhost/?format=md"), { store, now });
+      console.log((await res.text()).match(/^## .*/gm).join());
+    `;
+    expect(evalWithEnv({ RW_TZ: zone }, code)).toBe(expected.map((d) => `## ${d}`).join());
+  });
+});
+
 describe("dayLabel", () => {
   test("names today and yesterday, and dates the rest", () => {
     expect(filed("2026-07-26T09:00:00Z", 1)).toBe("today");

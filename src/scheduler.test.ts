@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import type { Cron } from "croner";
 import { DIGEST_CRON, POLL_CRON, TZ } from "./config.js";
 import { Store } from "./db.js";
 import { guard, pollAndTriage, safeCron, startScheduler, type SchedulerDeps } from "./scheduler.js";
@@ -190,19 +191,33 @@ describe("startScheduler", () => {
     d.store.close();
   });
 
-  test("the digest fires daily and the poll more often than that", () => {
+  // From fixed dates, never from now: a gap measured from today is an hour out
+  // in the weeks the clocks change. RW_TZ is Europe/London here.
+  test("the digest fires at the same local time daily, across a clock change", () => {
     const d = deps();
     const scheduler = startScheduler(d);
-    const [pollJob, digestJob] = scheduler.jobs;
+    const digestJob = scheduler.jobs[1]!;
 
-    const pollGap = gapMs(pollJob!.nextRun(), pollJob!.nextRun(pollJob!.nextRun() ?? undefined));
-    const digestGap = gapMs(
-      digestJob!.nextRun(),
-      digestJob!.nextRun(digestJob!.nextRun() ?? undefined),
-    );
+    expect(runsAfter(digestJob, "2027-03-26T12:00:00Z", 3)).toEqual([
+      "2027-03-27T08:00:00.000Z",
+      "2027-03-28T07:00:00.000Z",
+      "2027-03-29T07:00:00.000Z",
+    ]);
 
-    expect(pollGap).toBeLessThanOrEqual(6 * 60 * 60 * 1000);
-    expect(digestGap).toBe(24 * 60 * 60 * 1000);
+    scheduler.stop();
+    d.store.close();
+  });
+
+  test("the poll fires every six hours", () => {
+    const d = deps();
+    const scheduler = startScheduler(d);
+
+    expect(runsAfter(scheduler.jobs[0]!, "2027-01-10T01:00:00Z", 4)).toEqual([
+      "2027-01-10T06:00:00.000Z",
+      "2027-01-10T12:00:00.000Z",
+      "2027-01-10T18:00:00.000Z",
+      "2027-01-11T00:00:00.000Z",
+    ]);
 
     scheduler.stop();
     d.store.close();
@@ -406,7 +421,6 @@ function restoreFetch(): void {
   globalThis.fetch = realFetch;
 }
 
-function gapMs(a: Date | null, b: Date | null): number {
-  if (!a || !b) throw new Error("expected two scheduled runs");
-  return b.getTime() - a.getTime();
+function runsAfter(job: Cron, from: string, count: number): string[] {
+  return job.nextRuns(count, new Date(from)).map((run) => run.toISOString());
 }
