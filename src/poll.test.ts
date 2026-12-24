@@ -574,6 +574,36 @@ describe("poll — backfill", () => {
     store.close();
   });
 
+  test("re-running a backfill files unseen undated releases as history, and counts them", async () => {
+    const { store } = storeWithApp();
+    const page = (...ids: string[]) =>
+      new FakeSource("github", () => ({
+        releases: ids.map((ext_id) => ({
+          ext_id, tag: ext_id, title: ext_id, url: null, notes: null, published_at: null,
+        })),
+        etag: null,
+        notModified: false,
+      }));
+
+    // The routine poll has no date to go on and errs towards showing it.
+    await poll(store, registry(page("seen")));
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const summary = await poll(store, registry(page("seen", "old-1", "old-2")), { backfill: true });
+      expect(summary.newReleases).toEqual([]);
+      expect(summary.backfilled).toBe(2);
+      // Two, not three: the row already stored was not filed as anything.
+      expect(String(log.mock.calls.at(-1)?.[0])).toContain("2 undated filed as history");
+    } finally {
+      log.mockRestore();
+    }
+
+    // What the routine poll called news is still news.
+    expect(store.digestSet().map((r) => r.ext_id)).toEqual(["seen"]);
+    store.close();
+  });
+
   test("a backfill of a seeded app does not claim releases beyond its depth", async () => {
     const { store, app } = storeWithApp();
     store.setEtag(app.id, 'W/"before"');

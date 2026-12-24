@@ -123,6 +123,8 @@ where `roster.json` is an array of `{name, kind, ref, homepage}`.
 `scripts/import-roster.ts` will generate one from a Miniflux category, if that
 is what you are migrating away from. Re-running the seed is safe: on an app
 already being watched, a release published since its first poll is still news.
+One with no publication date cannot be told from old history, so a re-run files
+it as history and logs how many it did.
 
 ## Configuration
 

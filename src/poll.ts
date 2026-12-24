@@ -51,7 +51,8 @@ export interface PollOptions {
    * emailed. This is how the dashboard opens with context rather than with a
    * queue — history was never news, so it is browsable without ever having been
    * unread. On a seeded app the watermark decides, as in any other poll:
-   * marking the lot would bury whatever shipped since the last cycle.
+   * marking the lot would bury whatever shipped since the last cycle. Undated
+   * releases are the exception, and stay history; see the loop below.
    */
   backfill?: boolean;
   /** Restrict to one app — used when the roster gains an app mid-cycle. */
@@ -94,6 +95,7 @@ export async function poll(
   // reconstruct it because a 200 with zero releases moves none of them.
   const answered = new Set<App["kind"]>();
   const limited = new Set<App["kind"]>();
+  let undatedAsHistory = 0;
 
   for (const app of apps) {
     if (limited.has(app.kind)) {
@@ -135,10 +137,17 @@ export async function poll(
       const seeding = app.seeded_at === null;
 
       for (const fetched of result.releases) {
-        const asHistory = seeding || isPreSeed(app, fetched.published_at);
+        // A routine poll calls an undated release news: its page is short and
+        // mostly known, so an unseen entry is probably new. A backfill can
+        // reach far deeper, and with no date nothing tells its old entries
+        // from a new one — news here would queue the back catalogue. Counted
+        // in the log, because a new one can be among them.
+        const undatedRerun = opts.backfill === true && !seeding && fetched.published_at === null;
+        const asHistory = seeding || undatedRerun || isPreSeed(app, fetched.published_at);
         const row = store.insertRelease(toNewRelease(app, fetched, asHistory));
         if (row) {
           summary.inserted++;
+          if (undatedRerun) undatedAsHistory++;
           if (row.backfilled) summary.backfilled++;
           else summary.newReleases.push(row);
         } else {
@@ -188,6 +197,7 @@ export async function poll(
       (summary.rateLimited
         ? `, ${summary.notPolled.length} not polled (${[...limited].join(", ")} rate limited)`
         : "") +
+      (undatedAsHistory > 0 ? `, ${undatedAsHistory} undated filed as history` : "") +
       (opts.backfill ? " (backfill)" : ""),
   );
   return summary;

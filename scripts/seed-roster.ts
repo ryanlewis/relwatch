@@ -7,7 +7,8 @@
 // Backfilled rows are marked `backfilled = 1`: browsable as history, never
 // triaged, never emailed. That is how the dashboard opens with context rather
 // than with a queue of things that were never news. Re-run against an app that
-// is already seeded, it leaves anything published since as news.
+// is already seeded, it leaves anything dated since then as news; undated
+// releases it had not seen are filed as history, and the poll log counts them.
 import { BACKFILL_DEPTH, DB_PATH } from "../src/config.js";
 import { Store, type AppKind } from "../src/db.js";
 import { poll } from "../src/poll.js";
