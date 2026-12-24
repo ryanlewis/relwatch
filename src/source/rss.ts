@@ -8,12 +8,14 @@ import { SOURCE_TIMEOUT_MS, USER_AGENT } from "../config.js";
 import {
   clampNotes,
   normaliseDate,
+  rethrow,
   SourceError,
   type FetchOptions,
   type FetchResult,
   type FetchedRelease,
   type Source,
 } from "./index.js";
+import { cutItems, tokens } from "./xml.js";
 
 // Attributes are kept (Atom's <link href="…"> carries the URL in one) and text
 // is left unparsed, so a tag like "1.10" never becomes the number 1.1.
@@ -25,24 +27,27 @@ const OPTIONS = {
   trimValues: true,
 };
 
-// A feed is cut into items first, each kept as source, and every item is then
-// parsed on its own. Real feeds leave tags unclosed, and in one tree that puts
-// a release's title or notes under its neighbour's id, where they stay: a row
-// is never updated. The library's stop nodes do the cutting because they know
-// that a closing tag inside CDATA or a comment is not one.
-const feedParser = new XMLParser({
-  ...OPTIONS,
-  stopNodes: ["feed.entry", "rss.channel.item", "channel.item"],
-  captureMetaData: true,
-});
+// Parsing is synchronous, so its cost is time the dashboard does not answer.
+// It grows evenly with the size of the feed and the number of items, and these
+// keep the worst of it to a few seconds. Real feeds are far below both.
+const MAX_FEED_CHARS = 5_000_000;
+const MAX_ITEMS = 10_000;
+// Entities a feed declares have to be declared again for each item.
+const MAX_DOCTYPE_CHARS = 5_000_000;
+// A long base is repeated in every link resolved against it.
+const MAX_BASE_CHARS = 2000;
+
+// The parser closes whatever is open on any closing tag, and throws once
+// nothing is. An item is parsed inside these for stray ones to close instead.
+const WRAPPERS = 8;
+const ITEM_OPTIONS = { ...OPTIONS, maxNestedTags: 100 + WRAPPERS };
 
 // An item is parsed twice, because its id and its text need different decoding.
 // ext_id is what the store dedupes on, and every one already stored was read by
 // a parser that leaves `&#38;` and `&nbsp;` alone: decode them and the whole
 // feed comes back as news. So this parser's options do not change.
-const idParser = new XMLParser(OPTIONS);
+const idParser = new XMLParser(ITEM_OPTIONS);
 
-const WRAPPERS = 8;
 const NOTES = ["content", "content:encoded", "description", "summary"];
 
 // What is displayed gets numeric and HTML entities decoded, in the parser's own
@@ -50,7 +55,7 @@ const NOTES = ["content", "content:encoded", "description", "summary"];
 // would turn the `&lt;` of someone's example into a tag. Notes are kept as
 // source for `notesOf` to read.
 const displayParser = new XMLParser({
-  ...OPTIONS,
+  ...ITEM_OPTIONS,
   htmlEntities: true,
   stopNodes: NOTES.map((name) => `..item.${name}`),
 });
@@ -80,17 +85,12 @@ function text(v: unknown): string | null {
   return null;
 }
 
-/**
- * Parse one item's source. Null when it is too malformed to read.
- *
- * The parser closes whatever is open on any closing tag, and throws once
- * nothing is. The wrappers are there for stray ones to close instead.
- */
-function parseItem(parser: XMLParser, prolog: string, source: string): unknown {
+/** Parse one item's source. Null when it is too malformed to read. */
+function parseItem(parser: XMLParser, doctype: string, source: string): unknown {
   try {
-    let node: unknown = parser.parse(`${prolog}${"<wrap>".repeat(WRAPPERS)}<item>${source}</item>`);
+    let node: unknown = parser.parse(`${doctype}${"<wrap>".repeat(WRAPPERS)}<item>${source}</item>`);
     for (let i = 0; i < WRAPPERS; i++) node = isNode(node) ? node["wrap"] : null;
-    // The first: a stray <item> can follow, once ours has been closed early.
+    // The first: one nested in ours follows it, once ours has been closed early.
     return isNode(node) ? asArray(node["item"])[0] : null;
   } catch {
     return null;
@@ -102,12 +102,15 @@ function parseItem(parser: XMLParser, prolog: string, source: string): unknown {
  * as RSS sometimes leaves unescaped, is kept as written. Read as a tree it
  * loses words: the text around a `<b>` comes back without what was in it.
  */
-function notesOf(v: unknown, prolog: string): string | null {
+function notesOf(v: unknown, doctype: string): string | null {
   const source = text(v);
   if (source === null) return null;
-  const outsideCdata = source.replaceAll(/<!\[CDATA\[[\s\S]*?\]\]>|<!--[\s\S]*?-->/g, "");
-  if (!outsideCdata.includes("<")) return text(parseItem(displayParser, prolog, source));
-  return source.replaceAll(/<[^<>]*>/g, "").trim() === "" ? null : source;
+  const parts = [...tokens(source)];
+  if (parts.every((t) => t.kind === "text" || t.kind === "cdata")) {
+    return text(parseItem(displayParser, doctype, source));
+  }
+  if (parts.every((t) => t.kind !== "cdata" && (t.kind !== "text" || t.source.trim() === ""))) return null;
+  return parts.map((t) => (t.kind === "cdata" ? t.source.slice(9, -3) : t.source)).join("");
 }
 
 /** The first of several elements that `read` can make something of. */
@@ -170,7 +173,10 @@ function baseOf(ref: string, ...nodes: XmlNode[]): string | undefined {
   let base = URL.parse(ref)?.href;
   for (const node of nodes) {
     const own = node["@_xml:base"];
-    if (typeof own === "string") base = URL.parse(own, base)?.href ?? base;
+    if (typeof own !== "string") continue;
+    // Without a base a relative link is dropped, which beats a wrong one.
+    if (own.length > MAX_BASE_CHARS) return undefined;
+    base = URL.parse(own, base)?.href ?? base;
   }
   return base;
 }
@@ -197,7 +203,7 @@ export class RssSource implements Source {
     const res = await fetch(ref, {
       headers,
       signal: opts.signal ?? AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-    });
+    }).catch(rethrow);
 
     if (res.status === 304) {
       return { releases: [], etag: opts.etag ?? null, notModified: true };
@@ -205,22 +211,41 @@ export class RssSource implements Source {
     if (!res.ok) throw new SourceError(`feed ${res.status} for ${ref}`, res.status);
 
     // Relative links are relative to where a redirect ended up.
-    const releases = parseFeed(await res.text(), ref, res.url || ref);
+    const { releases, complete } = readFeed(await res.text().catch(rethrow), ref, res.url || ref);
+    if (!complete) {
+      console.warn(`[source] ${ref}: cut off after ${releases.length} items; the next poll asks for all of it again`);
+    }
     const limited = opts.limit === undefined ? releases : releases.slice(0, opts.limit);
-    return { releases: limited, etag: res.headers.get("etag"), notModified: false };
+    // The ETag of a feed cut short would have the next poll answered with a 304,
+    // and the items after the cut never asked for.
+    return { releases: limited, etag: complete ? res.headers.get("etag") : null, notModified: false };
   }
 }
 
 /** Exported for tests: parse a feed body into releases, newest first. */
-export function parseFeed(body: string, ref: string, url = ref): FetchedRelease[] {
-  // The parser does this too, before counting the offset used below.
-  const xml = body.replaceAll(/\r\n?/g, "\n");
+export function parseFeed(xml: string, ref: string): FetchedRelease[] {
+  return readFeed(xml, ref, ref).releases;
+}
+
+/** `complete` is false when the feed stops, between items, before its end. */
+function readFeed(
+  body: string,
+  ref: string,
+  url: string,
+): { releases: FetchedRelease[]; complete: boolean } {
+  if (body.length > MAX_FEED_CHARS) {
+    throw new SourceError(`feed too large at ${ref}: ${body.length} characters, limit ${MAX_FEED_CHARS}`);
+  }
+
   let doc: unknown;
+  let feedParts: ReturnType<typeof cutItems>;
   try {
+    feedParts = cutItems(body);
     // Entities the feed declares are the ones that can expand without end. The
-    // limit on that is per parse, so hold the feed as a whole to it once.
-    if (xml.includes("<!DOCTYPE")) idParser.parse(xml);
-    doc = feedParser.parse(xml);
+    // limit on that is per parse, so hold the feed as a whole to it once, as
+    // plain text: no tag can then hide a reference from the count.
+    if (feedParts.doctype) idParser.parse(`${feedParts.doctype}<x>${body.replaceAll("<", "&lt;")}</x>`);
+    doc = idParser.parse(feedParts.head);
   } catch (err) {
     throw new SourceError(`unparseable feed at ${ref}: ${String(err)}`);
   }
@@ -235,35 +260,36 @@ export function parseFeed(body: string, ref: string, url = ref): FetchedRelease[
   const rawItems = feed ? asArray(feed["entry"]) : channel ? asArray(channel["item"]) : [];
   if (!feed && !channel) throw new SourceError(`not an RSS or Atom feed: ${ref}`);
 
-  const prolog = prologOf(xml, feed ?? rss ?? channel);
+  if (rawItems.length > MAX_ITEMS) {
+    throw new SourceError(`too many items at ${ref}: ${rawItems.length}, limit ${MAX_ITEMS}`);
+  }
+  const { doctype, items, complete } = feedParts;
+  if (doctype.length * rawItems.length > MAX_DOCTYPE_CHARS) {
+    throw new SourceError(`DOCTYPE too large for ${rawItems.length} items at ${ref}`);
+  }
   const base = baseOf(url, ...[rss, feed ?? channel].filter(isNode));
-  const items = rawItems.map((item) => toFetched(item, prolog, base)).filter(isFetched);
+  const releases = rawItems
+    .map((item) => toFetched(item, items[Number(text(item) ?? -1)] ?? "", doctype, base))
+    .filter(isFetched);
 
-  const skipped = rawItems.length - items.length;
+  const skipped = rawItems.length - releases.length;
   if (skipped > 0) {
     console.warn(`[source] ${ref}: skipped ${skipped} of ${rawItems.length} items it could not identify`);
   }
 
   // Feeds are conventionally newest-first but not required to be. Sort so
   // backfill's "last N" takes the newest N, not whatever happened to be on top.
-  return items.toSorted((a, b) => {
+  releases.sort((a, b) => {
     if (a.published_at === b.published_at) return 0;
     if (a.published_at === null) return 1;
     if (b.published_at === null) return -1;
     return a.published_at < b.published_at ? 1 : -1;
   });
+  return { releases, complete };
 }
 
 function isFetched(r: FetchedRelease | null): r is FetchedRelease {
   return r !== null;
-}
-
-/** What precedes the root element, if it declares entities the items may use. */
-function prologOf(xml: string, root: XmlNode | null): string {
-  const meta: unknown = root && Reflect.get(root, XMLParser.getMetaDataSymbol().valueOf());
-  const start = isNode(meta) ? meta["startIndex"] : 0;
-  const prolog = typeof start === "number" ? xml.slice(0, start) : "";
-  return prolog.includes("<!DOCTYPE") ? prolog : "";
 }
 
 /**
@@ -275,11 +301,15 @@ function idOf(item: XmlNode): string | null {
   return text(pick(item, "guid", "id")) ?? linkOf(item);
 }
 
-function toFetched(item: unknown, prolog: string, base: string | undefined): FetchedRelease | null {
-  const source = text(item);
-  if (source === null) return null;
-  const raw = parseItem(idParser, prolog, source);
-  const display = parseItem(displayParser, prolog, source);
+/** `item` is the element with its content cut out; `source` is the content. */
+function toFetched(
+  item: unknown,
+  source: string,
+  doctype: string,
+  base: string | undefined,
+): FetchedRelease | null {
+  const raw = parseItem(idParser, doctype, source);
+  const display = parseItem(displayParser, doctype, source);
   // Stray tags in the notes can defeat the first, and notes that never close
   // the second. What the first makes of notes has words missing, so when it
   // stands in for the second the notes are left out.
@@ -299,7 +329,7 @@ function toFetched(item: unknown, prolog: string, base: string | undefined): Fet
     "updated",
     "dc:date",
   );
-  const notes = isNode(display) ? firstOf(display, (v) => notesOf(v, prolog), ...NOTES) : null;
+  const notes = isNode(display) ? firstOf(display, (v) => notesOf(v, doctype), ...NOTES) : null;
 
   return {
     ext_id: extId,

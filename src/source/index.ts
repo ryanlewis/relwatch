@@ -55,6 +55,11 @@ export class SourceError extends Error {
   }
 }
 
+/** For a request that got no answer: only a SourceError may leave a source. */
+export function rethrow(err: unknown): never {
+  throw new SourceError(err instanceof Error ? err.message : String(err));
+}
+
 /** Shape a fetched release for the store. */
 export function toNewRelease(
   app: Pick<App, "id">,
