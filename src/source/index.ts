@@ -55,6 +55,11 @@ export class SourceError extends Error {
   }
 }
 
+/** For a request that got no answer: only a SourceError may leave a source. */
+export function rethrow(err: unknown): never {
+  throw new SourceError(err instanceof Error ? err.message : String(err));
+}
+
 /** Shape a fetched release for the store. */
 export function toNewRelease(
   app: Pick<App, "id">,
@@ -80,11 +85,16 @@ export function toNewRelease(
  * date we can't read must not become "1970" — the store orders by this column,
  * and a bogus epoch would pin a release to the bottom of the inbox forever.
  * Null is honest and sorts by fetched_at instead.
+ *
+ * The same goes for a year outside 0000-9999. It is as likely to be a stray
+ * number as a date, and ISO writes it with a sign, which does not sort.
  */
 export function normaliseDate(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+  if (Number.isNaN(ms)) return null;
+  const iso = new Date(ms).toISOString();
+  return /^\d/.test(iso) ? iso : null;
 }
 
 /**
@@ -125,23 +135,25 @@ const GENERIC_REPO_NAMES = new Set([
 const NAME_OVERRIDES = new Map<string, string>([["cli/cli", "github-cli"]]);
 
 /**
- * Split a GitHub reference into path segments, tolerating the shapes that
+ * Split a GitHub reference into owner and repo, tolerating the shapes that
  * actually turn up: a bare `owner/repo`, a repo URL, and the `releases.atom`
  * feed URLs the Miniflux roster holds.
+ *
+ * Whatever follows the repo is dropped by position, not by name, so that the
+ * result parses to itself: stripping a trailing `/releases` also strips the
+ * name of a repo called that.
  *
  * Shared with `parseRepoRef` so the add form and the poller agree on what a ref
  * means — they diverged once, and a name derived from a URL came out as
  * "releases.atom".
  */
 export function repoParts(ref: string): string[] {
-  return ref
-    .trim()
-    .replace(/^https?:\/\/(?:www\.)?github\.com\//i, "")
-    .replace(/\/releases\.atom$/i, "")
-    .replace(/\/releases\/?$/i, "")
-    .replace(/\.git$/i, "")
+  const [owner = "", repo = ""] = ref
+    .replace(/^[\s/]*(?:(?:https?:\/\/)?(?:www\.)?github\.com(?:[\s/]+|$))+/i, "")
     .split("/")
+    .map((segment) => segment.trim())
     .filter((segment) => segment !== "");
+  return [owner, repo.replace(/(?:\s*\.git)+$/i, "")].filter((segment) => segment !== "");
 }
 
 /**
@@ -171,7 +183,8 @@ export function deriveAppName(kind: "github" | "rss", ref: string): string {
   }
 
   try {
-    return new URL(ref).hostname.replace(/^www\./, "");
+    // A URL such as file:///x has no host, and an empty name shows as nothing.
+    return new URL(ref).hostname.replace(/^www\./, "") || ref;
   } catch {
     return ref;
   }

@@ -11,6 +11,7 @@ import {
   clampNotes,
   normaliseDate,
   repoParts,
+  rethrow,
   SourceError,
   type FetchOptions,
   type FetchResult,
@@ -18,17 +19,21 @@ import {
   type Source,
 } from "./index.js";
 
-/** The subset of GitHub's release object we use. */
-interface GitHubRelease {
-  id?: number;
-  tag_name?: string;
-  name?: string | null;
-  html_url?: string;
-  body?: string | null;
-  draft?: boolean;
-  prerelease?: boolean;
-  published_at?: string | null;
-  created_at?: string | null;
+/**
+ * The subset of GitHub's release object we use. Unknown rather than typed: it
+ * is whatever the response held, and one odd field must not cost the app its
+ * whole poll.
+ */
+type GitHubRelease = Partial<
+  Record<
+    "id" | "tag_name" | "name" | "html_url" | "body" | "draft" | "published_at" | "created_at",
+    unknown
+  >
+>;
+
+/** A non-blank string, or null for anything else. */
+function str(v: unknown): string | null {
+  return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
 /**
@@ -87,7 +92,7 @@ export class GitHubSource implements Source {
     const res = await fetch(url, {
       headers,
       signal: opts.signal ?? AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-    });
+    }).catch(rethrow);
 
     // The steady state: nothing changed, and this one is free.
     if (res.status === 304) {
@@ -116,7 +121,9 @@ export class GitHubSource implements Source {
       throw new SourceError(`GitHub ${res.status} for ${repo}`, res.status);
     }
 
-    const body: unknown = await res.json();
+    const body: unknown = await res.json().catch((err: unknown) => {
+      throw new SourceError(`unreadable response from GitHub for ${repo}: ${String(err)}`, res.status);
+    });
     if (!Array.isArray(body)) {
       throw new SourceError(`GitHub returned a non-array body for ${repo}`, res.status);
     }
@@ -134,20 +141,20 @@ export class GitHubSource implements Source {
 }
 
 function toFetched(r: GitHubRelease, repo: string): FetchedRelease | null {
+  const tag = str(r.tag_name);
   // ext_id is the release id — deliberately not the tag, which repos re-point.
   // Without an id there's nothing stable to dedupe on, so fall back to the tag
   // rather than inventing one and risking a duplicate every cycle.
-  const extId = r.id !== undefined ? String(r.id) : (r.tag_name ?? null);
+  const extId = typeof r.id === "number" ? String(r.id) : (str(r.id) ?? tag);
   if (!extId) return null;
 
-  const tag = r.tag_name ?? null;
   return {
     ext_id: extId,
     tag,
     // Plenty of releases have an empty name; the tag is the better title then.
-    title: r.name?.trim() ? r.name.trim() : tag,
-    url: r.html_url ?? (tag ? `https://github.com/${repo}/releases/tag/${tag}` : null),
-    notes: clampNotes(r.body),
-    published_at: normaliseDate(r.published_at ?? r.created_at),
+    title: str(r.name)?.trim() ?? tag,
+    url: str(r.html_url) ?? (tag ? `https://github.com/${repo}/releases/tag/${tag}` : null),
+    notes: clampNotes(str(r.body)),
+    published_at: normaliseDate(str(r.published_at) ?? str(r.created_at)),
   };
 }
