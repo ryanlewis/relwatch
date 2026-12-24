@@ -41,16 +41,16 @@ export interface InboxView {
   /** Showing dismissed releases too. */
   all: boolean;
   counts: { apps: number; releases: number; inbox: number; pendingDigest: number };
-  /** What "Dismiss all" would dismiss under these filters. From the store, not
-   * `releases.length`, which stops at the row cap while the dismissal doesn't. */
-  dismissable: number;
+  /** The inbox under these filters, which is what "Dismiss all" dismisses. From
+   * the store, not `releases`, which stops at the row cap while that doesn't. */
+  inboxCount: number;
   /** The row cap the list was fetched under, so a renderer can say it hit it. */
   limit?: number | undefined;
   now?: number;
 }
 
 export function renderInbox(view: InboxView): string {
-  const { releases, isAdmin, verdict, appId, all, dismissable } = view;
+  const { releases, isAdmin, verdict, appId, all, inboxCount } = view;
 
   const body = html`
     ${header(view.counts, isAdmin)}
@@ -63,7 +63,7 @@ export function renderInbox(view: InboxView): string {
       : byDay(releases).map(({ key, items }) =>
           daySection(key, items, isAdmin, view.now),
         )}
-    ${isAdmin && dismissable > 0 && !all
+    ${isAdmin && inboxCount > 0 && !all
       ? html`<form
           class="inline"
           method="post"
@@ -72,7 +72,7 @@ export function renderInbox(view: InboxView): string {
         >
           ${scopeFields({ verdict, appId })}
           <button class="danger" type="submit">
-            Dismiss all <span data-dismiss-all-count>${dismissable}</span>
+            Dismiss all <span data-dismiss-all-count>${inboxCount}</span>
           </button>
         </form>`
       : ""}
@@ -87,8 +87,8 @@ export interface AppView {
   releases: ReleaseWithApp[];
   isAdmin: boolean;
   counts: InboxView["counts"];
-  /** What "Dismiss all" would dismiss for this app; see InboxView. */
-  dismissable: number;
+  /** This app's inbox, uncapped; see InboxView. */
+  inboxCount: number;
   /** Hide dismissed releases on this page. */
   hideDismissed?: boolean;
   /** The row cap the history was fetched under. */
@@ -97,17 +97,16 @@ export interface AppView {
 }
 
 export function renderApp(view: AppView): string {
-  const { app, releases, isAdmin, hideDismissed, dismissable } = view;
+  const { app, releases, isAdmin, hideDismissed, inboxCount } = view;
   const home = safeUrl(app.homepage);
 
   // Two independent axes, which is why both get their own label on each card:
   // dismissed-or-not (was it acknowledged) and backfilled-or-not (is it history
   // that will never be emailed). The inbox is what neither applies to — the
   // tallies overlap by design, so each is counted directly rather than derived.
-  const inbox = releases.filter(inInbox);
   const dismissed = releases.filter((r) => r.dismissed_at !== null).length;
   const history = releases.filter((r) => r.backfilled).length;
-  const shown = hideDismissed ? inbox : releases;
+  const shown = hideDismissed ? releases.filter(inInbox) : releases;
 
   const appUrl = url(`/app/${app.id}`);
 
@@ -121,7 +120,7 @@ export function renderApp(view: AppView): string {
     </p>
     <p class="label tally">
       ${releases.length} release${releases.length === 1 ? "" : "s"} ·
-      <strong data-count="app-inbox">${inbox.length}</strong> in inbox ·
+      <strong data-count="app-inbox">${inboxCount}</strong> in inbox ·
       <span data-count="app-dismissed">${dismissed}</span> dismissed ·
       ${history} history
     </p>
@@ -130,7 +129,7 @@ export function renderApp(view: AppView): string {
         ${filterLink("Show all", appUrl, hideDismissed !== true)}
         ${filterLink("Inbox only", `${appUrl}?hide=1`, hideDismissed === true)}
       </span>
-      ${isAdmin && dismissable > 0
+      ${isAdmin && inboxCount > 0
         ? html`<form
             class="inline"
             method="post"
@@ -139,7 +138,7 @@ export function renderApp(view: AppView): string {
           >
             ${scopeFields({ appId: app.id })}
             <button class="danger" type="submit">
-              Dismiss all <span data-dismiss-all-count>${dismissable}</span> in ${app.name}
+              Dismiss all <span data-dismiss-all-count>${inboxCount}</span> in ${app.name}
             </button>
           </form>`
         : ""}
@@ -147,7 +146,9 @@ export function renderApp(view: AppView): string {
     ${shown.length === 0
       ? releases.length === 0
         ? empty("No releases", "Nothing recorded for this app yet.")
-        : empty("Inbox zero", "Nothing left in the inbox for this app.")
+        : inboxCount > 0
+          ? empty("Not listed", olderInInbox(view))
+          : empty("Inbox zero", "Nothing left in the inbox for this app.")
       : byDay(shown).map(({ key, items }) =>
           daySection(key, items, isAdmin, view.now, { showApp: false }),
         )}
@@ -162,6 +163,12 @@ export function renderApp(view: AppView): string {
   `;
 
   return layout({ title: `${app.name} — relwatch`, body, showsDismissed: !hideDismissed });
+}
+
+/** For `?hide=1` when the whole inbox is older than the rows the page reads:
+ * an empty list there is not an empty inbox. */
+export function olderInInbox({ inboxCount, releases }: AppView): string {
+  return `${inboxCount} in the inbox, older than the ${releases.length} releases this page reads.`;
 }
 
 export interface RosterView {
@@ -256,7 +263,7 @@ export function buildInboxView(store: Store, q: InboxQuery = {}): InboxView {
     appId: q.appId,
     all,
     counts: store.counts(),
-    dismissable: store.countInbox({ verdict: q.verdict, appId: q.appId }),
+    inboxCount: store.countInbox({ verdict: q.verdict, appId: q.appId }),
     limit: INBOX_LIMIT,
     ...(q.now === undefined ? {} : { now: q.now }),
   };
@@ -277,7 +284,7 @@ export function buildAppView(
     releases: store.listAppHistory(id, APP_HISTORY_LIMIT),
     isAdmin: q.isAdmin === true,
     counts: store.counts(),
-    dismissable: store.countInbox({ appId: id }),
+    inboxCount: store.countInbox({ appId: id }),
     hideDismissed: q.hideDismissed === true,
     limit: APP_HISTORY_LIMIT,
     ...(q.now === undefined ? {} : { now: q.now }),

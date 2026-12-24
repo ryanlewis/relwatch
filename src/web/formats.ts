@@ -11,7 +11,7 @@
 // there: it is applied to every interpolated value, without exception.
 import { inInbox, type App, type ReleaseWithApp } from "../db.js";
 import { url } from "./auth.js";
-import { byDay, type AppView, type InboxView, type RosterView } from "./views.js";
+import { byDay, olderInInbox, type AppView, type InboxView, type RosterView } from "./views.js";
 import { dayLabel, safeUrl, timeAgo } from "./html.js";
 
 export type Format = "html" | "json" | "md";
@@ -121,7 +121,7 @@ export function appJson(view: AppView): Record<string, unknown> {
     // app, and `?hide=1` only decides what is listed.
     tallies: {
       total: releases.length,
-      inbox: releases.filter(inInbox).length,
+      inbox: view.inboxCount,
       dismissed: releases.filter((r) => r.dismissed_at !== null).length,
       history: releases.filter((r) => r.backfilled).length,
     },
@@ -266,7 +266,6 @@ export function inboxMarkdown(view: InboxView): string {
 export function appMarkdown(view: AppView): string {
   const { app, releases } = view;
   const shown = view.hideDismissed === true ? releases.filter(inInbox) : releases;
-  const inbox = releases.filter(inInbox).length;
   const dismissed = releases.filter((r) => r.dismissed_at !== null).length;
   const history = releases.filter((r) => r.backfilled).length;
   const home = safeUrl(app.homepage);
@@ -274,11 +273,13 @@ export function appMarkdown(view: AppView): string {
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
     [`${inline(app.kind)} · ${inline(app.ref)}`, home].filter((p) => p !== null).join(" · "),
-    `${releases.length} release${releases.length === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
+    `${releases.length} release${releases.length === 1 ? "" : "s"} · ${view.inboxCount} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
       ? releases.length === 0
         ? "Nothing recorded for this app yet."
-        : "Nothing left in the inbox for this app."
+        : view.inboxCount > 0
+          ? olderInInbox(view)
+          : "Nothing left in the inbox for this app."
       : days(shown, view.now, false),
     history === 0
       ? null

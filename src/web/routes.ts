@@ -3,7 +3,7 @@
 // Mutations are plain form POSTs rather than fetch() calls, so the dashboard
 // needs no client JavaScript and no build step. That includes app removal:
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
-import { inInbox, type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
+import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
 import { BASE_PATH } from "../config.js";
 import { deriveAppName } from "../source/index.js";
 import { identify, requireAdmin, url } from "./auth.js";
@@ -100,7 +100,7 @@ function dismissResult(
       total: releases.length,
       // Same three tallies the app page renders, and the same definitions:
       // "inbox" is news awaiting acknowledgement, so history is not in it.
-      inbox: releases.filter(inInbox).length,
+      inbox: store.countInbox({ appId }),
       dismissed: releases.filter((r) => r.dismissed_at !== null).length,
       history: releases.filter((r) => r.backfilled).length,
     };
@@ -313,8 +313,9 @@ async function addApp(req: Request, store: Store): Promise<Response> {
  *
  * Stricter than the `?verdict=` on a page, which falls back to no filter: there
  * the cost is a longer list, here it is the whole inbox dismissed on a typo. So
- * a filter that is present but unusable is refused, never dropped, and one in
- * the query string counts too. No body at all is still "everything".
+ * a filter that is present but unusable is refused, never dropped, as is a field
+ * of any other name: `appId` for `app` would otherwise read as no filter at all.
+ * The query string counts too. Nothing sent is still "everything".
  */
 async function readScope(req: Request, params: URLSearchParams): Promise<InboxScope | null> {
   const fields = new Map<string, unknown>(params);
@@ -328,6 +329,8 @@ async function readScope(req: Request, params: URLSearchParams): Promise<InboxSc
   } catch {
     return null;
   }
+
+  for (const name of fields.keys()) if (name !== "verdict" && name !== "app") return null;
 
   const scope: InboxScope = {};
   if (fields.has("verdict")) {
@@ -345,7 +348,7 @@ async function readScope(req: Request, params: URLSearchParams): Promise<InboxSc
 
 function badScope(): Response {
   return new Response(
-    `nothing dismissed: verdict must be one of ${VERDICTS.join(", ")}, and app an app id\n`,
+    `nothing dismissed: the only filters are verdict (${VERDICTS.join(", ")}) and app (an app id)\n`,
     { status: 400 },
   );
 }

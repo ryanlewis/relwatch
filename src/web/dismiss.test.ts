@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { Store, type Verdict } from "../db.js";
 import { url } from "./auth.js";
 import { handle } from "./routes.js";
-import { INBOX_LIMIT } from "./views.js";
+import { APP_HISTORY_LIMIT, INBOX_LIMIT } from "./views.js";
 
 const ADMIN = { "x-exedev-email": "admin@example.com" };
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
@@ -235,6 +235,9 @@ describe("a dismiss-all scope that can't be read", () => {
     ["a JSON app of the wrong type", '{"app":true}', JSON_TYPE],
     ["one good filter and one bad", "verdict=major&app=x", FORM],
     ["a JSON verdict of the wrong type", '{"verdict":null}', JSON_TYPE],
+    ["a misspelt JSON filter name", '{"appId":3}', JSON_TYPE],
+    ["a misspelt form field", "verdcit=major", FORM],
+    ["a good filter beside an unknown one", "verdict=major&aap=1", FORM],
     ["JSON that isn't an object", '"major"', JSON_TYPE],
     ["malformed JSON", "{", JSON_TYPE],
     ["a body of no declared type", "verdict=major", { "content-type": "text/plain" }],
@@ -243,6 +246,34 @@ describe("a dismiss-all scope that can't be read", () => {
     const res = await post(store, url("/api/releases/dismiss-all"), body, headers);
     expect(res.status).toBe(400);
     expect(inboxIds(store)).toHaveLength(4);
+    store.close();
+  });
+
+  test("a misspelt filter name in the query string is refused too", async () => {
+    const { store } = fourReleases();
+    const res = await post(store, `${url("/api/releases/dismiss-all")}?appId=1`);
+    expect(res.status).toBe(400);
+    expect(inboxIds(store)).toHaveLength(4);
+    store.close();
+  });
+
+  test("the app route refuses an unknown field as well", async () => {
+    const { store, b } = fourReleases();
+    const res = await post(store, url(`/api/apps/${b}/dismiss-all`), "verdcit=major", FORM);
+    expect(res.status).toBe(400);
+    expect(inboxIds(store)).toHaveLength(4);
+    store.close();
+  });
+
+  test("a single dismissal still lands, whatever else was sent with it", async () => {
+    const { store } = fourReleases();
+    const id = idOf(store, "b2");
+    const res = await post(store, url(`/api/releases/${id}/dismiss`), "appId=1", {
+      ...FORM,
+      accept: "application/json",
+    });
+    expect(res.status).toBe(200);
+    expect(inboxIds(store)).toEqual(["a1", "b1", "b3"]);
     store.close();
   });
 
@@ -288,6 +319,56 @@ describe("the dismiss-all count after single dismissals", () => {
     const { store, b } = fourReleases();
     const ids = ["b1", "b2", "b3"].map((e) => idOf(store, e));
     expect(await buttonAfter(store, `/app/${b}`, ids)).toEqual(["2", "1", null]);
+    store.close();
+  });
+});
+
+describe("an app with more in its inbox than its page lists", () => {
+  const read = async (store: Store, path: string): Promise<string> =>
+    (await handle(new Request(`http://localhost${url(path)}`, { headers: ADMIN }), { store })).text();
+
+  test("every surface gives the count the button gives", async () => {
+    const store = new Store(":memory:");
+    const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" }).id;
+    const total = APP_HISTORY_LIMIT + 2;
+    for (let i = 0; i < total; i++) store.insertRelease({ app_id: app, ext_id: `r${i}` });
+
+    const page = await loadPage(store, `/app/${app}`);
+    expect(page.count).toBe(String(total));
+    expect(page.text).toContain(`data-count="app-inbox">${total}<`);
+    expect(JSON.parse(await read(store, `/app/${app}?format=json`))).toMatchObject({
+      tallies: { inbox: total },
+    });
+    expect(await read(store, `/app/${app}?format=md`)).toContain(`${total} in inbox`);
+
+    const res = await post(
+      store,
+      url(`/api/releases/${idOf(store, "r0")}/dismiss`),
+      `app=${app}`,
+      { ...FORM, accept: "application/json" },
+    );
+    expect(await res.json()).toMatchObject({
+      app: { inbox: total - 1 },
+      scope: { inbox: total - 1 },
+    });
+    store.close();
+  });
+
+  test("?hide=1 does not call the inbox empty when its releases are past the cap", async () => {
+    const store = new Store(":memory:");
+    const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" }).id;
+    store.insertRelease({ app_id: app, ext_id: "old", published_at: "2026-01-01T00:00:00.000Z" });
+    for (let i = 0; i < APP_HISTORY_LIMIT; i++) {
+      const at = "2026-02-01T00:00:00.000Z";
+      store.dismiss(store.insertRelease({ app_id: app, ext_id: `r${i}`, published_at: at })!.id);
+    }
+
+    const page = await loadPage(store, `/app/${app}?hide=1`);
+    expect(page.count).toBe("1");
+    expect(page.text).not.toContain("Nothing left in the inbox");
+    expect(await read(store, `/app/${app}?hide=1&format=md`)).not.toContain(
+      "Nothing left in the inbox",
+    );
     store.close();
   });
 });
