@@ -139,7 +139,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_HOST` | `0.0.0.0` | Set `127.0.0.1` when the reverse proxy runs on the same host, so nothing can reach relwatch around it and forge the admin header |
 | `RW_BASE_PATH` | *(root)* | Sub-path when mounted behind a reverse proxy, e.g. `/releases` |
 | `RW_ADMIN_EMAILS` | *(empty)* | Comma-separated. **Empty means nobody is an admin** |
-| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, used only for the digest's links |
+| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, for the digest's links. Its scheme and host are also accepted as the dashboard's own when a proxy rewrites `Host` — see [Deployment](#deployment) |
 | `RW_TZ` | `Europe/London` | Governs cron schedules and the dashboard's day buckets |
 | `RW_POLL_CRON` | `0 */6 * * *` | Quote it in a systemd unit — see below |
 | `RW_DIGEST_CRON` | `0 8 * * *` | In `RW_TZ` |
@@ -204,6 +204,10 @@ inline script is an enhancement layered over forms that work without it.
 | `DELETE /api/apps/:id` | admin | Soft delete; `POST /api/apps/:id/delete` for forms |
 
 `HEAD` answers as `GET` does on the four `GET` routes, without a body.
+
+Any other method gets a `403`, and changes nothing, when a browser sends it from
+a page on another site, sibling subdomains included. A script that sends neither
+`Sec-Fetch-Site` nor `Origin` is unaffected; curl sends neither.
 
 `/healthz` sits outside `RW_BASE_PATH`, so an uptime check needn't know where
 the dashboard is mounted.
@@ -384,6 +388,21 @@ Copy `example/relwatch.service` to `/etc/systemd/system/`, fill in the
 placeholders, and start it. Behind a reverse proxy, set `RW_BASE_PATH` to match
 the route and make sure the proxy forwards `X-ExeDev-Email` while refusing a
 client's own.
+
+If people open the dashboard over plain http, the proxy must also pass on the
+browser's `Host`, port included, or send `X-Forwarded-Host`; otherwise set
+`RW_DASHBOARD_URL` to the address they use. Without one of those, every button
+answers `403`, because relwatch can't tell its own pages from another site's.
+nginx's `proxy_pass` rewrites `Host` unless told not to. Over https, current
+browsers say themselves whether a request came from another site, so what the
+proxy does to `Host` doesn't matter. One from before 2023 may not, and then
+needs `X-Forwarded-Proto: https` or `RW_DASHBOARD_URL` as well. Caddy behind
+another proxy overwrites that header with `http` unless the outer proxy is
+listed in its `trusted_proxies`.
+
+`RW_DASHBOARD_URL` holds one address, and the digest's links use it too. If
+people open the dashboard under more than one name, correct the proxy's headers
+instead.
 
 Files relwatch expects on the host, all `0600`:
 

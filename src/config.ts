@@ -126,12 +126,15 @@ export function normaliseBasePath(raw: string): string {
 export const BASE_PATH = normaliseBasePath(process.env.RW_BASE_PATH ?? "");
 
 /**
- * Absolute URL of the dashboard, used only by the digest — an email has no origin
- * to resolve a relative link against, and the service cannot infer its own public
+ * Absolute URL of the dashboard, for the digest — an email has no origin to
+ * resolve a relative link against, and the service cannot infer its own public
  * URL from behind a reverse proxy without trusting a forwarded header.
  *
  * Unset means the digest simply omits its dashboard links rather than emitting a
  * broken one.
+ *
+ * Its origin is also one that `refuseCrossSite` in web/auth.ts accepts a mutation
+ * from, for a proxy that rewrites Host and doesn't forward the original.
  */
 export const DASHBOARD_URL = (process.env.RW_DASHBOARD_URL ?? "").replace(/\/+$/, "");
 
