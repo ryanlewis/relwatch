@@ -200,9 +200,9 @@ export function markdownUrl(link: string, after = ""): string {
   let out = link.replaceAll(/[<>`*|]|\](?=\()|(?<=&#?\w+);/g, percent);
   // An underscore opens emphasis only after punctuation and closes it only
   // before some, so the one in `/_next/release_notes` does neither. A tilde
-  // between two letters does both, but the one in `/~user/` only opens.
+  // closes after anything but punctuation, so the one in `/~user/` only opens.
   out = unpair(out, after, /(?<![\p{L}\p{N}_])_+/gu, /^.*_(?![\p{L}\p{N}_])/u);
-  out = unpair(out, after, /~+/g, /^.*(?:(?<=[\p{L}\p{N}])~|~(?![\p{L}\p{N}~]))/u);
+  out = unpair(out, after, /~+/g, /^.*(?:(?<=[^\s\p{P}$+<=>^`|~])~|~(?![\p{L}\p{N}~]))/u);
   return (
     out
       // Linkifiers leave trailing punctuation out of the link, and a `)` with no

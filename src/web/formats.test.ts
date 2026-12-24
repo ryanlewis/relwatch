@@ -282,6 +282,8 @@ describe("markdownUrl", () => {
     expect(markdownUrl("https://e.example/*a*/~b~/")).toBe(
       "https://e.example/%2Aa%2A/%7Eb~/",
     );
+    // A combining mark is not punctuation, so CommonMark lets a tilde close on it.
+    expect(markdownUrl("https://e.example/~\u0619~a")).toBe("https://e.example/%7E\u0619~a");
   });
 
   test("counts a delimiter that the rest of the line could close", () => {
