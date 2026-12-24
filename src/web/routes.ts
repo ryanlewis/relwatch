@@ -94,16 +94,8 @@ function dismissResult(
   const body: Record<string, unknown> = { ok: true, dismissed, counts: store.counts() };
   if (scope) body["scope"] = { inbox: store.countInbox(scope) };
   if (appId !== undefined) {
-    const releases = store.listAppHistory(appId);
-    body["app"] = {
-      id: appId,
-      total: releases.length,
-      // Same three tallies the app page renders, and the same definitions:
-      // "inbox" is news awaiting acknowledgement, so history is not in it.
-      inbox: store.countInbox({ appId }),
-      dismissed: releases.filter((r) => r.dismissed_at !== null).length,
-      history: releases.filter((r) => r.backfilled).length,
-    };
+    // The tallies the app page renders, from the same query.
+    body["app"] = { id: appId, ...store.appTallies(appId) };
   }
   return Response.json(body);
 }

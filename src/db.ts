@@ -89,8 +89,8 @@ export interface TriageResult {
  * The inbox definition, for callers holding rows rather than writing SQL:
  * news awaiting acknowledgement, so undismissed *and* not backfilled.
  *
- * `listReleases`, `countInbox` and `dismissAll` say the same thing in SQL, all
- * through `releaseFilter`.
+ * `listReleases`, `countInbox`, `appTallies` and `dismissAll` say the same thing
+ * in SQL, all through `releaseFilter`.
  * Every other place that needs it says it through here, because dismissed
  * (something the operator did) and backfilled (something the release is) are
  * independent axes, and conflating two of them is where the bugs here start.
@@ -103,6 +103,14 @@ export function inInbox(r: Pick<Release, "dismissed_at" | "backfilled">): boolea
 export interface InboxScope {
   verdict?: Verdict | undefined;
   appId?: number | undefined;
+}
+
+/** One app's releases by state. They overlap, so they don't sum to `total`. */
+export interface AppTallies {
+  total: number;
+  inbox: number;
+  dismissed: number;
+  history: number;
 }
 
 export interface InboxFilter extends InboxScope {
@@ -633,6 +641,25 @@ export class Store {
       this.db
         .query<{ n: number }, (string | number)[]>(`SELECT COUNT(*) AS n FROM releases ${where}`)
         .get(...params)?.n ?? 0
+    );
+  }
+
+  /**
+   * The app page's tallies, over everything recorded. Counted here because the
+   * page reads a capped list: tallying those rows reports the cap as the total.
+   */
+  appTallies(appId: number): AppTallies {
+    const { where: inInboxSql } = releaseFilter({});
+    return (
+      this.db
+        .query<AppTallies, [number]>(
+          `SELECT COUNT(*)                                             AS total,
+                  COUNT(*) FILTER (${inInboxSql})                      AS inbox,
+                  COUNT(*) FILTER (WHERE dismissed_at IS NOT NULL)     AS dismissed,
+                  COUNT(*) FILTER (WHERE backfilled <> 0)              AS history
+           FROM releases WHERE app_id = ?`,
+        )
+        .get(appId) ?? { total: 0, inbox: 0, dismissed: 0, history: 0 }
     );
   }
 
