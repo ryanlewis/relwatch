@@ -79,7 +79,6 @@ function asArray(v: unknown): unknown[] {
  */
 function text(v: unknown): string | null {
   if (typeof v === "string") return v.trim() || null;
-  if (typeof v === "number") return String(v);
   if (Array.isArray(v)) return text(v[0]);
   if (isNode(v)) return text(v["#text"]);
   return null;
@@ -202,7 +201,7 @@ export class RssSource implements Source {
 
     const res = await fetch(ref, {
       headers,
-      signal: opts.signal ?? AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
     }).catch(rethrow);
 
     if (res.status === 304) {

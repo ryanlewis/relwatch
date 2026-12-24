@@ -16,7 +16,7 @@
 const MAX_ATTRIBUTES = 100;
 const MAX_NAME_CHARS = 200;
 
-export interface Token {
+interface Token {
   kind: "text" | "cdata" | "open" | "close" | "empty" | "pi" | "doctype" | "comment";
   source: string;
   /** Element name, for the three kinds of tag. */
@@ -106,7 +106,7 @@ export function* tokens(xml: string): Generator<Token> {
   }
 }
 
-export interface CutFeed {
+interface CutFeed {
   /** The feed with each item's content replaced by its index in `items`. */
   head: string;
   items: string[];

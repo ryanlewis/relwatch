@@ -94,7 +94,7 @@ export class GitHubSource implements Source {
 
     const res = await fetch(url, {
       headers,
-      signal: opts.signal ?? AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
     }).catch(rethrow);
 
     // The steady state: nothing changed, and this one is free.
