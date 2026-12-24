@@ -89,7 +89,8 @@ export interface TriageResult {
  * The inbox definition, for callers holding rows rather than writing SQL:
  * news awaiting acknowledgement, so undismissed *and* not backfilled.
  *
- * `listReleases`, `counts().inbox` and `dismissAll` say the same thing in SQL.
+ * `listReleases`, `countInbox` and `dismissAll` say the same thing in SQL, all
+ * through `releaseFilter`.
  * Every other place that needs it says it through here, because dismissed
  * (something the operator did) and backfilled (something the release is) are
  * independent axes, and conflating two of them is where the bugs here start.
@@ -98,7 +99,13 @@ export function inInbox(r: Pick<Release, "dismissed_at" | "backfilled">): boolea
   return r.dismissed_at === null && !r.backfilled;
 }
 
-export interface InboxFilter {
+/** The part of the inbox a view is showing. Empty means all of it. */
+export interface InboxScope {
+  verdict?: Verdict | undefined;
+  appId?: number | undefined;
+}
+
+export interface InboxFilter extends InboxScope {
   /** Undismissed only (the default inbox) vs everything (the "all" view). */
   includeDismissed?: boolean;
   /**
@@ -106,8 +113,6 @@ export interface InboxFilter {
    * acknowledge, and history is not news however late we happen to find it.
    */
   includeBackfilled?: boolean;
-  verdict?: Verdict;
-  appId?: number;
   limit?: number;
 }
 
@@ -306,6 +311,28 @@ function decodeReleaseWithApp(row: ReleaseWithAppRow): ReleaseWithApp {
   };
 }
 
+/**
+ * The one WHERE clause behind the list, the count and the dismiss-all button.
+ * Written separately they drift, and the button then dismisses rows the list
+ * never showed. Columns are unqualified so it fits an UPDATE as well as the
+ * join; `apps` shares none of these names.
+ */
+function releaseFilter(filter: InboxFilter): { where: string; params: (string | number)[] } {
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (!filter.includeDismissed) clauses.push("dismissed_at IS NULL");
+  if (!filter.includeBackfilled) clauses.push("backfilled = 0");
+  if (filter.verdict) {
+    clauses.push("verdict = ?");
+    params.push(filter.verdict);
+  }
+  if (filter.appId !== undefined) {
+    clauses.push("app_id = ?");
+    params.push(filter.appId);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
+}
+
 const RELEASE_WITH_APP_SELECT = `
   SELECT r.*,
          a.name     AS app_name,
@@ -485,19 +512,7 @@ export class Store {
    * the first is something the user did.
    */
   listReleases(filter: InboxFilter = {}): ReleaseWithApp[] {
-    const clauses: string[] = [];
-    const params: (string | number)[] = [];
-    if (!filter.includeDismissed) clauses.push("r.dismissed_at IS NULL");
-    if (!filter.includeBackfilled) clauses.push("r.backfilled = 0");
-    if (filter.verdict) {
-      clauses.push("r.verdict = ?");
-      params.push(filter.verdict);
-    }
-    if (filter.appId !== undefined) {
-      clauses.push("r.app_id = ?");
-      params.push(filter.appId);
-    }
-    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { where, params } = releaseFilter(filter);
     // published_at can be null on a malformed feed; fall back to fetched_at so
     // such a row sorts sensibly instead of sinking to the bottom forever.
     const limit = filter.limit === undefined ? "" : "LIMIT ?";
@@ -595,26 +610,30 @@ export class Store {
 
   /**
    * The clear-the-decks button. Returns how many rows it actually hid.
-   * Scoped to one app when `appId` is given — clearing a single noisy project
-   * shouldn't mean clearing everything else with it.
+   * Scoped to what the page was showing — clearing a single noisy project, or
+   * the maintenance releases, shouldn't mean clearing everything else with it.
    *
    * Backfilled rows are left alone: they aren't in the inbox, so the button's
    * count would over-report, and stamping `dismissed_at` on a release that was
    * never shown would make "dismissed" mean something other than acknowledged.
    */
-  dismissAll(appId?: number): number {
-    const stamp = nowIso();
-    if (appId === undefined) {
-      return this.db.run(
-        "UPDATE releases SET dismissed_at = ? WHERE dismissed_at IS NULL AND backfilled = 0",
-        [stamp],
-      ).changes;
-    }
-    return this.db.run(
-      `UPDATE releases SET dismissed_at = ?
-       WHERE dismissed_at IS NULL AND backfilled = 0 AND app_id = ?`,
-      [stamp, appId],
-    ).changes;
+  dismissAll(scope: InboxScope = {}): number {
+    const { where, params } = releaseFilter(scope);
+    return this.db.run(`UPDATE releases SET dismissed_at = ? ${where}`, [nowIso(), ...params])
+      .changes;
+  }
+
+  /**
+   * How many rows `dismissAll` would hide for the same scope. Uncapped, unlike
+   * the list, so the button can name what it does rather than what fitted.
+   */
+  countInbox(scope: InboxScope = {}): number {
+    const { where, params } = releaseFilter(scope);
+    return (
+      this.db
+        .query<{ n: number }, (string | number)[]>(`SELECT COUNT(*) AS n FROM releases ${where}`)
+        .get(...params)?.n ?? 0
+    );
   }
 
   // --- Stats ---------------------------------------------------------------
@@ -625,10 +644,8 @@ export class Store {
     return {
       apps: one("SELECT COUNT(*) AS n FROM apps WHERE active = 1"),
       releases: one("SELECT COUNT(*) AS n FROM releases"),
-      // Mirrors listReleases' default, so the header tally and the list agree.
-      inbox: one(
-        "SELECT COUNT(*) AS n FROM releases WHERE dismissed_at IS NULL AND backfilled = 0",
-      ),
+      // Same filter as listReleases' default, so the header and the list agree.
+      inbox: this.countInbox(),
       pendingDigest: one(
         `SELECT COUNT(*) AS n FROM releases
          WHERE emailed_at IS NULL AND dismissed_at IS NULL AND backfilled = 0`,

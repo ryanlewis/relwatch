@@ -1,7 +1,14 @@
 // Dashboard views. The default is an inbox of news awaiting acknowledgement —
 // neither dismissed nor backfilled. Both stay browsable through per-app history
 // and the "all" filter, because nothing here ever deletes.
-import { inInbox, type App, type ReleaseWithApp, type Store, type Verdict } from "../db.js";
+import {
+  inInbox,
+  type App,
+  type InboxScope,
+  type ReleaseWithApp,
+  type Store,
+  type Verdict,
+} from "../db.js";
 import { url } from "./auth.js";
 import {
   dayKey,
@@ -34,13 +41,16 @@ export interface InboxView {
   /** Showing dismissed releases too. */
   all: boolean;
   counts: { apps: number; releases: number; inbox: number; pendingDigest: number };
+  /** The inbox under these filters, which is what "Dismiss all" dismisses. From
+   * the store, not `releases`, which stops at the row cap while that doesn't. */
+  inboxCount: number;
   /** The row cap the list was fetched under, so a renderer can say it hit it. */
   limit?: number | undefined;
   now?: number;
 }
 
 export function renderInbox(view: InboxView): string {
-  const { releases, isAdmin, verdict, all } = view;
+  const { releases, isAdmin, verdict, appId, all, inboxCount } = view;
 
   const body = html`
     ${header(view.counts, isAdmin)}
@@ -53,15 +63,16 @@ export function renderInbox(view: InboxView): string {
       : byDay(releases).map(({ key, items }) =>
           daySection(key, items, isAdmin, view.now),
         )}
-    ${isAdmin && releases.length > 0 && !all
+    ${isAdmin && inboxCount > 0 && !all
       ? html`<form
           class="inline"
           method="post"
           action="${url("/api/releases/dismiss-all")}"
           data-dismiss-all="1"
         >
+          ${scopeFields({ verdict, appId })}
           <button class="danger" type="submit">
-            Dismiss all <span data-dismiss-all-count>${releases.length}</span>
+            Dismiss all <span data-dismiss-all-count>${inboxCount}</span>
           </button>
         </form>`
       : ""}
@@ -76,6 +87,8 @@ export interface AppView {
   releases: ReleaseWithApp[];
   isAdmin: boolean;
   counts: InboxView["counts"];
+  /** This app's inbox, uncapped; see InboxView. */
+  inboxCount: number;
   /** Hide dismissed releases on this page. */
   hideDismissed?: boolean;
   /** The row cap the history was fetched under. */
@@ -84,17 +97,16 @@ export interface AppView {
 }
 
 export function renderApp(view: AppView): string {
-  const { app, releases, isAdmin, hideDismissed } = view;
+  const { app, releases, isAdmin, hideDismissed, inboxCount } = view;
   const home = safeUrl(app.homepage);
 
   // Two independent axes, which is why both get their own label on each card:
   // dismissed-or-not (was it acknowledged) and backfilled-or-not (is it history
   // that will never be emailed). The inbox is what neither applies to — the
   // tallies overlap by design, so each is counted directly rather than derived.
-  const inbox = releases.filter(inInbox);
   const dismissed = releases.filter((r) => r.dismissed_at !== null).length;
   const history = releases.filter((r) => r.backfilled).length;
-  const shown = hideDismissed ? inbox : releases;
+  const shown = hideDismissed ? releases.filter(inInbox) : releases;
 
   const appUrl = url(`/app/${app.id}`);
 
@@ -108,7 +120,7 @@ export function renderApp(view: AppView): string {
     </p>
     <p class="label tally">
       ${releases.length} release${releases.length === 1 ? "" : "s"} ·
-      <strong data-count="app-inbox">${inbox.length}</strong> in inbox ·
+      <strong data-count="app-inbox">${inboxCount}</strong> in inbox ·
       <span data-count="app-dismissed">${dismissed}</span> dismissed ·
       ${history} history
     </p>
@@ -117,15 +129,16 @@ export function renderApp(view: AppView): string {
         ${filterLink("Show all", appUrl, hideDismissed !== true)}
         ${filterLink("Inbox only", `${appUrl}?hide=1`, hideDismissed === true)}
       </span>
-      ${isAdmin && inbox.length > 0
+      ${isAdmin && inboxCount > 0
         ? html`<form
             class="inline"
             method="post"
             action="${url(`/api/apps/${app.id}/dismiss-all`)}"
             data-dismiss-all="1"
           >
+            ${scopeFields({ appId: app.id })}
             <button class="danger" type="submit">
-              Dismiss all <span data-dismiss-all-count>${inbox.length}</span> in ${app.name}
+              Dismiss all <span data-dismiss-all-count>${inboxCount}</span> in ${app.name}
             </button>
           </form>`
         : ""}
@@ -133,7 +146,9 @@ export function renderApp(view: AppView): string {
     ${shown.length === 0
       ? releases.length === 0
         ? empty("No releases", "Nothing recorded for this app yet.")
-        : empty("Inbox zero", "Nothing left in the inbox for this app.")
+        : inboxCount > 0
+          ? empty("Not listed", olderInInbox(view))
+          : empty("Inbox zero", "Nothing left in the inbox for this app.")
       : byDay(shown).map(({ key, items }) =>
           daySection(key, items, isAdmin, view.now, { showApp: false }),
         )}
@@ -148,6 +163,12 @@ export function renderApp(view: AppView): string {
   `;
 
   return layout({ title: `${app.name} — relwatch`, body, showsDismissed: !hideDismissed });
+}
+
+/** For `?hide=1` when the whole inbox is older than the rows the page reads:
+ * an empty list there is not an empty inbox. */
+export function olderInInbox({ inboxCount, releases }: AppView): string {
+  return `${inboxCount} in the inbox, older than the ${releases.length} releases this page reads.`;
 }
 
 export interface RosterView {
@@ -242,6 +263,7 @@ export function buildInboxView(store: Store, q: InboxQuery = {}): InboxView {
     appId: q.appId,
     all,
     counts: store.counts(),
+    inboxCount: store.countInbox({ verdict: q.verdict, appId: q.appId }),
     limit: INBOX_LIMIT,
     ...(q.now === undefined ? {} : { now: q.now }),
   };
@@ -262,6 +284,7 @@ export function buildAppView(
     releases: store.listAppHistory(id, APP_HISTORY_LIMIT),
     isAdmin: q.isAdmin === true,
     counts: store.counts(),
+    inboxCount: store.countInbox({ appId: id }),
     hideDismissed: q.hideDismissed === true,
     limit: APP_HISTORY_LIMIT,
     ...(q.now === undefined ? {} : { now: q.now }),
@@ -292,6 +315,16 @@ function header(counts: InboxView["counts"], isAdmin: boolean): SafeHtml {
       </span>
     </header>
   `;
+}
+
+/**
+ * The page's filter, carried by its dismiss-all form. Without it the POST says
+ * only "everything", whatever the page was showing. The script sends the same
+ * fields with a single dismissal, to be told what the button should now say.
+ */
+function scopeFields({ verdict, appId }: InboxScope): SafeHtml {
+  return html`${verdict ? html`<input type="hidden" name="verdict" value="${verdict}" />` : ""}
+    ${appId ? html`<input type="hidden" name="app" value="${appId}" />` : ""}`;
 }
 
 function filterLink(label: string, href: string, on: boolean): SafeHtml {

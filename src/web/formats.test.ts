@@ -447,7 +447,7 @@ describe("GET /app/:id in json and md", () => {
   test("md says so when ?hide=1 empties a non-empty app", async () => {
     const { store, bunId } = seeded();
     const store2 = store;
-    store2.dismissAll(bunId);
+    store2.dismissAll({ appId: bunId });
     expect(await md(store2, `/app/${bunId}?hide=1&format=md`)).toContain(
       "Nothing left in the inbox for this app.",
     );

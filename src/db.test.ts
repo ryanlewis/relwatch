@@ -387,9 +387,9 @@ describe("dismissAll", () => {
     s.insertRelease({ app_id: a.id, ext_id: "a2" });
     s.insertRelease({ app_id: b.id, ext_id: "b1" });
 
-    expect(s.dismissAll(a.id)).toBe(2);
+    expect(s.dismissAll({ appId: a.id })).toBe(2);
     expect(s.listReleases().map((r) => r.ext_id)).toEqual(["b1"]);
-    expect(s.dismissAll(a.id)).toBe(0);
+    expect(s.dismissAll({ appId: a.id })).toBe(0);
     // Still browsable through that app's history.
     expect(s.listAppHistory(a.id)).toHaveLength(2);
     s.close();
