@@ -3,6 +3,7 @@
 // schema adherence is a property of the *model*, not the provider: glm-5p2
 // returned prose on both wire shapes during the spike.
 import { z } from "zod";
+import { clampChars } from "../text.js";
 
 export const TriageSchema = z.object({
   verdict: z.enum(["major", "interesting", "maintenance"]),
@@ -78,7 +79,7 @@ export function buildRepairPrompt(input: ReleaseInput, raw: string, error: strin
     `Validation error: ${error}`,
     "Previous response:",
     '"""',
-    raw.slice(0, 2_000),
+    clampChars(raw, 2_000),
     '"""',
     "",
     "Respond again, conforming exactly to the required schema.",

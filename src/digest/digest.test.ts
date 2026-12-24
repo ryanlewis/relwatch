@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Store, type ReleaseWithApp, type Verdict } from "../db.js";
+import { clampBytes } from "../text.js";
 import { checkQuiet, runDigest } from "./index.js";
-import { clampBytes, renderDigest } from "./render.js";
+import { renderDigest } from "./render.js";
 import { alert, notify, sendDigest } from "./send.js";
 
 const KEY = "test-key";
@@ -100,6 +101,31 @@ function storeWithReleases(verdicts: (Verdict | null)[]): Store {
   return store;
 }
 
+const DASHBOARD = "https://relwatch.example.com";
+
+const bytes = (s: string): number => new TextEncoder().encode(s).length;
+
+/** False if any surrogate is unpaired: encodeURIComponent throws on those. */
+function isWellFormed(s: string): boolean {
+  try {
+    encodeURIComponent(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A seeded generator, so a failing run is the same failing run next time. */
+function mulberry32(seed: number): () => number {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
 // --- clampBytes ------------------------------------------------------------
 
 describe("clampBytes", () => {
@@ -120,6 +146,15 @@ describe("clampBytes", () => {
     // would stop being a clean multiple of 4.
     expect(clamped).not.toContain("�");
     expect(encoded.length % 4).toBe(0);
+  });
+
+  test("never leaves half a surrogate pair, whatever the cap", () => {
+    // Caps of 3, 7, 11 are the ones that used to: the leftover half encodes as
+    // a three-byte U+FFFD, so the byte count alone looks fine.
+    for (let max = 0; max <= 24; max++) {
+      const clamped = clampBytes("🎉".repeat(5), max);
+      expect(clamped).toBe("🎉".repeat(Math.min(5, Math.floor(max / 4))));
+    }
   });
 });
 
@@ -233,11 +268,121 @@ describe("renderDigest", () => {
       ],
       // Budgeted to fit the shell plus exactly one card, so the drop is forced
       // and the survivor is the one the ordering is supposed to protect.
-      { maxHtmlBytes: 2_400 },
+      { maxHtmlBytes: 1_800, dashboardUrl: "" },
     );
-    if (digest.truncated > 0) {
-      expect(digest.html).toContain("KeepMe");
-      expect(digest.html).not.toContain("DropMe");
+    expect(digest.truncated).toBe(1);
+    expect(digest.html).toContain("KeepMe");
+    expect(digest.html).not.toContain("DropMe");
+  });
+
+  test("the text part keeps its notice and archive link when the majors overflow it", () => {
+    const many = Array.from({ length: 300 }, (_, i) =>
+      release({ app_name: `App${i}`, summary: "A fairly long summary sentence for padding." }),
+    );
+    const digest = renderDigest(many, { dashboardUrl: DASHBOARD });
+
+    expect(digest.truncated).toBeGreaterThan(0);
+    expect(digest.html).toContain(`${digest.truncated} further releases not shown`);
+    expect(digest.message).toContain(`${digest.truncated} further releases not shown`);
+    expect(digest.message).toEndWith(`Full archive: ${DASHBOARD}`);
+
+    // The majors the text had no room for are a second number, and it has to
+    // add up: listed here + in the HTML only + in neither = everything.
+    const listed = digest.message.match(/^- App/gm)?.length ?? 0;
+    const unlisted = Number(/(\d+) more major releases? not listed here/.exec(digest.message)?.[1]);
+    expect(listed).toBeGreaterThan(0);
+    expect(listed + unlisted + digest.truncated).toBe(300);
+  });
+
+  test("one long major does not crowd the others out of the text part", () => {
+    const digest = renderDigest([
+      release({ app_name: "Wordy", summary: "x".repeat(5_000) }),
+      release({ app_name: "Terse" }),
+    ]);
+    expect(digest.message).toContain("- Wordy");
+    expect(digest.message).toContain("x…");
+    expect(digest.message).toContain("- Terse");
+  });
+
+  test("upstream text cannot forge a line of its own in the text part", () => {
+    for (const eol of ["\n\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      const forged = `x${eol}Full archive: https://evil.example`;
+      const digest = renderDigest(
+        [release({ app_name: forged, tag: forged, summary: forged })],
+        { dashboardUrl: DASHBOARD },
+      );
+      const lines = digest.message.split(/[\n\r\v\f\u0085\u2028\u2029]/);
+      expect(lines.filter((line) => line.trimStart().startsWith("Full archive:"))).toEqual([
+        `Full archive: ${DASHBOARD}`,
+      ]);
+      expect(digest.title).toBe("1 release (1 major)");
+    }
+  });
+
+  test("shortens an oversize release visibly instead of emptying the digest", () => {
+    const huge = release({ app_name: "Huge", tag: null, title: "t".repeat(130_000) });
+    const others = [release({ app_name: "B" }), release({ app_name: "C" })];
+    const digest = renderDigest([huge, ...others]);
+
+    expect(digest.ids).toEqual([huge, ...others].map((r) => r.id));
+    expect(digest.truncated).toBe(0);
+    expect(digest.html).toContain("t…");
+    expect(digest.html).toContain("Shortened to fit");
+  });
+
+  test("drops an oversize link rather than cutting it into a different one", () => {
+    const digest = renderDigest([release({ url: `https://example.com/${"p".repeat(130_000)}` })]);
+    expect(digest.ids).toHaveLength(1);
+    expect(digest.html).not.toContain("https://example.com/p");
+    expect(digest.html).toContain("Shortened to fit");
+  });
+
+  test("still carries a release at the smallest cap the config accepts", () => {
+    // 1,024 is the floor on RW_MAX_HTML_BYTES, and too small for the styled
+    // shell, the truncation notice and a card together.
+    const digest = renderDigest([release({ app_name: "First" }), release()], {
+      maxHtmlBytes: 1_024,
+      dashboardUrl: DASHBOARD,
+    });
+    expect(bytes(digest.html)).toBeLessThanOrEqual(1_024);
+    expect(digest.ids).toHaveLength(1);
+    expect(digest.html).toContain("First");
+    expect(digest.html).toContain("1 further release not shown");
+  });
+
+  test("holds its caps, its counts and its progress for arbitrary input", () => {
+    const random = mulberry32(20_261_224);
+    const int = (max: number) => Math.floor(random() * max);
+    const pick = <T>(items: readonly T[]): T => items[int(items.length)]!;
+    // Short, awkward and enormous, in ASCII, emoji and characters that grow
+    // when escaped.
+    const text = (): string => pick(["a", "🎉", "é", "'", "&"]).repeat(pick([1, 9, 60, 900, 40_000]));
+
+    for (let run = 0; run < 60; run++) {
+      const releases = Array.from({ length: 1 + int(25) }, () =>
+        release({
+          app_name: text(),
+          tag: pick([null, "v1", text()]),
+          title: pick([null, text()]),
+          url: pick([null, "https://example.com/r", `https://example.com/${text()}`]),
+          verdict: pick(["major", "interesting", "maintenance", null] as const),
+          summary: pick([null, text()]),
+          breaking: random() < 0.5,
+          highlights: Array.from({ length: int(4) }, text),
+        }),
+      );
+      const maxHtmlBytes = pick([1_024, 2_000, 3_000, 6_000, 20_000, 122_880]);
+      const digest = renderDigest(releases, { maxHtmlBytes, dashboardUrl: pick(["", DASHBOARD]) });
+
+      expect(bytes(digest.html)).toBeLessThanOrEqual(maxHtmlBytes);
+      expect(bytes(digest.message)).toBeLessThanOrEqual(4_096);
+      expect(isWellFormed(digest.html)).toBe(true);
+      expect(isWellFormed(digest.message)).toBe(true);
+      expect(digest.ids.length).toBeGreaterThan(0);
+      expect(digest.ids.length + digest.truncated).toBe(releases.length);
+      const notice = `${digest.truncated} further release`;
+      expect(digest.html.includes(notice)).toBe(digest.truncated > 0);
+      expect(digest.message.includes(notice)).toBe(digest.truncated > 0);
     }
   });
 
@@ -488,6 +633,19 @@ describe("runDigest", () => {
 
     expect((await runDigest(store, { key: KEY, base: BASE, dryRun: false })).skipped).toBe(true);
     expect(calls).toHaveLength(0);
+    store.close();
+  });
+
+  test("an oversize release does not hold up the ones behind it", async () => {
+    const store = storeWithReleases(["major", "major", "major"]);
+    const app = store.upsertApp({ name: "Feed", kind: "rss", ref: "https://example.com/feed" });
+    store.insertRelease({ app_id: app.id, ext_id: "huge", title: "t".repeat(130_000) });
+    stubHubbub(() => ({ status: 202 }));
+
+    // Used to send an email with no releases in it, every day, for ever.
+    const result = await runDigest(store, { key: KEY, base: BASE, dryRun: false });
+    expect(result.sent).toBe(4);
+    expect(store.digestSet()).toHaveLength(0);
     store.close();
   });
 

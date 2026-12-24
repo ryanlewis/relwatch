@@ -1,6 +1,7 @@
 // The source seam. Two implementations (GitHub Releases, RSS/Atom) behind one
 // interface, so the poller neither knows nor cares which an app uses.
 import type { App, NewRelease } from "../db.js";
+import { clampChars } from "../text.js";
 
 /** What a source hands back for one upstream release. */
 export interface FetchedRelease {
@@ -185,5 +186,5 @@ export function clampNotes(raw: string | null | undefined, max = 12_000): string
   if (!raw) return null;
   const text = raw.trim();
   if (text.length === 0) return null;
-  return text.length <= max ? text : `${text.slice(0, max)}\n\n[… truncated]`;
+  return text.length <= max ? text : `${clampChars(text, max)}\n\n[… truncated]`;
 }
