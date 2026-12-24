@@ -163,6 +163,11 @@ describe("ProviderError", () => {
     expect(new ProviderError("gone", 404).retryable).toBe(false);
   });
 
+  test("treats a success status on a failed call as retryable", () => {
+    // The server did its part; the reply was lost on the way back.
+    expect(new ProviderError("Invalid JSON response", 200).retryable).toBe(true);
+  });
+
   test("treats a status-less transport error as retryable", () => {
     expect(new ProviderError("socket hang up").retryable).toBe(true);
   });
@@ -430,6 +435,17 @@ describe("asProviderError", () => {
   });
 });
 
+describe("asProviderError — values that are not Errors", () => {
+  test("never stores an object as [object Object]", () => {
+    expect(asProviderError({ reason: "quota" }).message).toContain("quota");
+    expect(asProviderError({ error: { detail: "no message here" } }).message).toContain("detail");
+    expect(asProviderError(null).message).toBe("null");
+    const loop: Record<string, unknown> = { name: "loop" };
+    loop.self = loop;
+    expect(asProviderError(loop).message).toContain("loop");
+  });
+});
+
 describe("AiSdkProvider — validate/repair", () => {
   test("names the backend and model it is configured for", () => {
     expect(new AiSdkProvider("openai-responses").name).toStartWith("openai-responses:");
@@ -614,6 +630,93 @@ describe("AiSdkProvider — over HTTP", () => {
     });
   }
 
+  const LOST_REPLIES = [
+    ["cut off", () => new Response('{"type": "mess', { headers: { "content-type": "application/json" } })],
+    ["the wrong shape", () => Response.json({ hello: 1 })],
+    ["dropped while being read", () => new Response(brokenBody())],
+  ] as const;
+
+  for (const [what, respond] of LOST_REPLIES) {
+    test(`anthropic: a 200 whose body is ${what} is retried, not repaired`, async () => {
+      let calls = 0;
+      const bodies = stubFetch(() => (++calls < 3 ? respond() : anthropicAnswer(JSON.stringify(OK))));
+
+      expect(await callWithRetry(new AiSdkProvider("anthropic"), INPUT, NO_BACKOFF)).toEqual(OK);
+      expect(bodies).toHaveLength(3);
+      expect(bodies[2]).toBe(bodies[0]);
+    });
+
+    test(`anthropic: a 200 whose body is always ${what} stops at the attempt budget`, async () => {
+      const bodies = stubFetch(respond);
+      await catchError(callWithRetry(new AiSdkProvider("anthropic"), INPUT, NO_BACKOFF));
+      expect(bodies).toHaveLength(NO_BACKOFF.attempts);
+    });
+  }
+
+  /** The three shapes the SDK hands over once output has started. */
+  const LATE_ERRORS: [string, (code: string) => object][] = [
+    [
+      "nested error",
+      (code) => ({ type: "error", sequence_number: 1, error: { type: "x", code, message: "it broke" } }),
+    ],
+    ["flat error", (code) => ({ type: "error", sequence_number: 1, code, message: "it broke" })],
+    [
+      "response.failed",
+      (code) => ({
+        type: "response.failed",
+        sequence_number: 1,
+        response: { error: { code, message: "it broke" } },
+      }),
+    ],
+  ];
+
+  for (const [shape, event] of LATE_ERRORS) {
+    test(`openai-responses: a ${shape} event after output keeps its message and code`, async () => {
+      const failWith = async (code: string) => {
+        const bodies = stubFetch(() => openaiStream([...openaiEvents("{").slice(0, -2), event(code)]));
+        const err = await catchError(
+          callWithRetry(new AiSdkProvider("openai-responses"), INPUT, NO_BACKOFF),
+        );
+        expect(err.message).toBe("it broke");
+        return { requests: bodies.length, status: err instanceof ProviderError ? err.status : null };
+      };
+
+      expect(await failWith("server_error")).toEqual({ requests: 3, status: undefined });
+      expect(await failWith("503")).toEqual({ requests: 3, status: 503 });
+      expect(await failWith("rate_limit_exceeded")).toEqual({ requests: 3, status: 429 });
+      // Our own bad request: the same answer every time.
+      expect(await failWith("invalid_prompt")).toEqual({ requests: 1, status: 400 });
+    });
+  }
+
+  /** One code of each kind the SDK tells apart when no output has started. */
+  const CODES: [type: string, code: string, status: number][] = [
+    ["requests", "rate_limit_exceeded", 429],
+    ["insufficient_quota", "insufficient_quota", 429],
+    ["authentication_error", "bad_key", 401],
+    ["permission_error", "permission_denied", 403],
+    ["x", "model_not_found", 404],
+    ["invalid_request_error", "x", 400],
+    ["x", "bad_request", 400],
+    ["x", "context_length_exceeded", 400],
+    ["Permission_Error", "DENIED", 403],
+  ];
+
+  for (const [type, code, status] of CODES) {
+    test(`openai-responses: ${type}/${code} is a ${status} before and after output`, async () => {
+      const event = { type: "error", sequence_number: 1, error: { type, code, message: "no" } };
+      for (const sent of [[], openaiEvents("{").slice(0, -2)]) {
+        const bodies = stubFetch(() => openaiStream([...sent, event]));
+        // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
+        const err = await catchError(
+          callWithRetry(new AiSdkProvider("openai-responses"), INPUT, NO_BACKOFF),
+        );
+        expect(err).toMatchObject({ message: "no", status });
+        expect(bodies).toHaveLength(status === 429 ? 3 : 1);
+      }
+    });
+  }
+
   test("anthropic: a whole answer with no usable stop reason is repaired, not retried", async () => {
     // The SDK calls this "other" too, but nothing here streams: the reply
     // arrived complete, so it is an answer that doesn't fit.
@@ -772,6 +875,15 @@ function openaiEvents(text: string): object[] {
 function openaiStream(events: object[]): Response {
   return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
     headers: { "content-type": "text/event-stream" },
+  });
+}
+
+/** A body whose connection drops before it is complete. */
+function brokenBody(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    pull(controller) {
+      controller.error(Object.assign(new Error("socket closed"), { code: "ECONNRESET" }));
+    },
   });
 }
 

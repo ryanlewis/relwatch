@@ -151,7 +151,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_ANTHROPIC_API_KEY` | *(none)* | Only for an endpoint that needs a key, such as `https://api.anthropic.com/v1`. Put it in a `0600` `EnvironmentFile`, not the unit |
 | `RW_LLM_CONCURRENCY` | `4` | |
 | `RW_TIMEOUT` | `90s` | Per LLM call. Reasoning models are slow |
-| `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, and errors with no status, such as timeouts, network failures and a stream cut off part-way |
+| `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, timeouts, network failures, and a reply cut off or garbled part-way |
 | `RW_RETRY_BASE_DELAY_MS` | `2000` | Doubles on each retry. A longer `Retry-After` from the server is waited out instead, up to 60s; one beyond that ends the sweep, and the releases left wait for the next |
 | `RW_GITHUB_TOKEN_FILE` | `~/.config/relwatch/github-token` | Optional; lifts 60/hr to 5000/hr |
 | `RW_GITHUB_PER_PAGE` | `10` | Releases fetched per app per poll |

@@ -44,9 +44,15 @@ export class ProviderError extends Error {
     this.retryAfterMs = opts.retryAfterMs;
     // Any other 4xx is our bug — retrying burns quota and delays the honest
     // failure. No status usually means a transport error, which is worth
-    // another go; a caller that knows it was something else has to say so.
+    // another go; a caller that knows it was something else has to say so. A
+    // 2xx on a call that failed is the same thing seen later: the server
+    // answered, and the body was cut off or garbled on the way here.
     this.retryable =
-      opts.retryable ?? (status === undefined || status >= 500 || RETRYABLE_4XX.has(status));
+      opts.retryable ??
+      (status === undefined ||
+        (status >= 200 && status < 300) ||
+        status >= 500 ||
+        RETRYABLE_4XX.has(status));
   }
 
   /** The server wants longer than we will wait, so no call made now will help. */
