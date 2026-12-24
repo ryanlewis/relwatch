@@ -37,10 +37,22 @@ export interface RouteContext {
   now?: number;
 }
 
+/**
+ * Every page goes out through here, so none can be missing the header.
+ *
+ * A click on the dashboard inside another site's frame is the dashboard's own
+ * request, so refuseCrossSite lets it through; the page has to refuse the frame
+ * instead. There is no X-Frame-Options beside it: a browser that knows
+ * `frame-ancestors` ignores the older header, and those that don't are a decade
+ * out of date.
+ */
 function htmlResponse(body: string, status = 200): Response {
   return new Response(body, {
     status,
-    headers: { "content-type": "text/html; charset=utf-8" },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "frame-ancestors 'none'",
+    },
   });
 }
 

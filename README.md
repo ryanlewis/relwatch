@@ -209,6 +209,9 @@ Any other method gets a `403`, and changes nothing, when a browser sends it from
 a page on another site, sibling subdomains included. A script that sends neither
 `Sec-Fetch-Site` nor `Origin` is unaffected; curl sends neither.
 
+The pages refuse to be shown inside a frame, so they can't be embedded in another
+dashboard. Use [`?format=json`](#json-and-markdown) for that.
+
 `/healthz` sits outside `RW_BASE_PATH`, so an uptime check needn't know where
 the dashboard is mounted.
 
