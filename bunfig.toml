@@ -1,3 +1,14 @@
+[install]
+# Seven days, in seconds. A compromised release is usually pulled within a day
+# or two, and `bun install` otherwise locks the newest version a range allows,
+# however new, its dependencies included. Renovate runs that same command, so
+# its own wait in .github/renovate.json5 does not cover the lockfile without
+# this. Keep the two equal.
+#
+# This overrides the setting in a developer's own ~/.bunfig.toml, a longer one
+# included. Versions already in bun.lock are not checked again.
+minimumReleaseAge = 604800
+
 [test]
 # Sets the env the suite needs before config.ts reads it. See the file.
 preload = ["./src/test-env.ts"]
