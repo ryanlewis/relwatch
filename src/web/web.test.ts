@@ -131,6 +131,13 @@ describe("layout", () => {
     expect(out).toContain("&lt;hack&gt;");
     expect(out).toContain("<p>hi</p>");
   });
+
+  test("keeps the Origin on its own forms, whatever policy a proxy adds", () => {
+    // Under `no-referrer` a form posts `Origin: null`, which refuseCrossSite
+    // can't tell from a sandboxed frame on another site.
+    const out = layout({ title: "x", body: html`` });
+    expect(out).toContain('<meta name="referrer" content="same-origin">');
+  });
 });
 
 describe("timeAgo", () => {

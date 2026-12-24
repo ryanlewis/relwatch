@@ -435,6 +435,7 @@ export function layout({ title, body, showsDismissed }: LayoutOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="referrer" content="same-origin">
 <title>${h(title)}</title>
 <style>${STYLES}</style>
 </head>

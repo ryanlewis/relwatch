@@ -30,9 +30,10 @@ Environment=RW_ADMIN_EMAILS=you@example.com
 # that it is unconfigured, rather than failing at 08:00 with a network error.
 Environment=RW_HUBBUB_BASE=https://notify.example.com
 
-# Absolute URL of this dashboard, used only for the digest's links: an email has
-# no origin to resolve a relative path against. Omit it and the digest carries
-# no links at all, which is better than carrying broken ones.
+# Absolute URL of this dashboard, for the digest's links: an email has no origin
+# to resolve a relative path against. Omit it and the digest carries no links at
+# all, which is better than carrying broken ones. Behind a proxy that rewrites
+# Host, it is also how relwatch recognises its own forms over plain http.
 Environment=RW_DASHBOARD_URL=https://relwatch.example.com
 
 # Only needed when a reverse proxy mounts the dashboard under a sub-path. Every

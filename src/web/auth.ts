@@ -9,7 +9,7 @@
 //
 // The deployment target adds a hop: Caddy sits between the proxy and this
 // process, so Caddy must forward the header and must not accept a client's own.
-import { ADMIN_EMAILS, BASE_PATH } from "../config.js";
+import { ADMIN_EMAILS, BASE_PATH, DASHBOARD_URL } from "../config.js";
 
 export const EMAIL_HEADER = "x-exedev-email";
 export const USER_ID_HEADER = "x-exedev-userid";
@@ -55,6 +55,65 @@ export function requireAdmin(req: Request): Response | null {
     return new Response(null, { status: 302, headers: { location: loginUrl(req) } });
   }
   return new Response("forbidden\n", { status: 403 });
+}
+
+/**
+ * Refuse a request that another website made the browser send, or return null to
+ * let it through.
+ *
+ * The proxy vouches for whoever is at the browser, not for the page that sent the
+ * request, so a form on any site the admin has open arrives here as the admin.
+ *
+ * `Sec-Fetch-Site` is the browser's own answer, and no page can set it.
+ * `same-site` is refused with `cross-site`: a sibling subdomain is not this app.
+ * Browsers leave the header off plain http to anything but localhost, and there
+ * `Origin` has to name us. A caller that sends neither is not a browser acting
+ * for some page, which is what keeps curl working.
+ */
+export function refuseCrossSite(req: Request, dashboardUrl = DASHBOARD_URL): Response | null {
+  const site = req.headers.get("sec-fetch-site");
+  if (site !== null) {
+    if (site === "same-origin" || site === "none") return null;
+    return new Response("refused: a page on another site sent this request\n", { status: 403 });
+  }
+
+  const origin = req.headers.get("origin");
+  if (origin === null || isOwnOrigin(origin, req, dashboardUrl)) return null;
+  return new Response(
+    "refused: this request's Origin is not an address relwatch knows as its own\n\n" +
+      "If you sent it from the dashboard, a proxy is probably hiding the address you used.\n" +
+      "Set RW_DASHBOARD_URL to that address, or have the proxy pass on the browser's Host,\n" +
+      "port included, or X-Forwarded-Host, and X-Forwarded-Proto if you use https.\n",
+    { status: 403 },
+  );
+}
+
+/**
+ * Whether `origin` is an address the dashboard is reached at: the Host we were
+ * sent, the one a proxy says it replaced, or the one the operator configured.
+ *
+ * The forwarded headers and Host can be believed for this question only. A page
+ * can't set Host, and the others need a CORS preflight, which nothing here
+ * grants. Anyone who can forge them can as easily leave Origin off.
+ *
+ * The scheme counts: another app may hold the same hostname on the other one.
+ * Unless a proxy says otherwise it is http, because over https a current browser
+ * sends `Sec-Fetch-Site` and never gets this far.
+ *
+ * `null` is never ours. It is what a sandboxed frame sends, and any site can put
+ * its form in one.
+ */
+function isOwnOrigin(origin: string, req: Request, dashboardUrl: string): boolean {
+  // An address with no web origin, such as a mistyped setting, also reads "null".
+  if (origin === "null") return false;
+  // Each proxy in a chain appends, so what the browser used comes first.
+  const first = (name: string): string => req.headers.get(name)?.split(",")[0]?.trim() ?? "";
+  const scheme = first("x-forwarded-proto") || "http";
+  return [
+    `${scheme}://${first("host")}`,
+    `${scheme}://${first("x-forwarded-host")}`,
+    dashboardUrl,
+  ].some((own) => URL.canParse(own) && new URL(own).origin === origin);
 }
 
 /** Absolute path within this app, honouring the sub-path it is mounted at. */
