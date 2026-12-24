@@ -1,5 +1,5 @@
 // Where a mutation sends the browser afterwards, and which paths are pages.
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Store } from "../db.js";
 import { handle } from "./routes.js";
 
@@ -174,4 +174,88 @@ describe("HEAD", () => {
       }
     },
   );
+});
+
+describe("mounted under a prefix", () => {
+  const BASE = "/releases";
+  let child: Bun.Subprocess<"ignore", "pipe", "inherit">;
+  let send: Send;
+
+  beforeAll(async () => {
+    // Only what is named here reaches the child: no inherited RW_*, no .env.
+    child = Bun.spawn(
+      [process.execPath, "--no-env-file", `${import.meta.dir}/redirect.fixture.ts`],
+      {
+        env: { RW_BASE_PATH: BASE, RW_ADMIN_EMAILS: ADMIN },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "inherit",
+      },
+    );
+    const { value } = await child.stdout.getReader().read();
+    const server = new TextDecoder().decode(value).trim();
+    send = (path, init) => fetch(new URL(path, server), init);
+  });
+
+  afterAll(async () => {
+    child.kill();
+    await child.exited;
+  });
+
+  const page = async (path: string): Promise<string> =>
+    (await send(path, { headers: { "x-exedev-email": ADMIN } })).text();
+
+  /** The paths that didn't answer 200, each with the status it gave instead. */
+  const failing = async (paths: readonly string[]): Promise<string[]> => {
+    const answers = await Promise.all(
+      paths.map(async (path) => `${(await send(path)).status} ${path}`),
+    );
+    return answers.filter((answer) => !answer.startsWith("200 "));
+  };
+
+  test("answers under the prefix, and nowhere else", async () => {
+    const ours = [BASE, `${BASE}/`, `${BASE}/roster`, `${BASE}/app/1`, "/healthz"];
+    expect(await failing(ours)).toEqual([]);
+    const others = ["/", "/roster", `${BASE}-evil/roster`, `/x${BASE}/roster`];
+    expect(await failing(others)).toEqual(others.map((path) => `404 ${path}`));
+  });
+
+  test.each(["/", "/app/1", "/roster"])("every link on %s works", async (path) => {
+    const links = [...(await page(BASE + path)).matchAll(/href="(\/[^"]*)"/g)]
+      .map((m) => (m[1] ?? "").replaceAll("&amp;", "&"))
+      .filter((href) => !href.startsWith("/__exe.dev/"));
+    expect(links.length).toBeGreaterThan(1);
+    expect(await failing(links)).toEqual([]);
+  });
+
+  test("every form posts below the prefix", async () => {
+    const pages = await Promise.all(["/", "/app/1", "/roster"].map((path) => page(BASE + path)));
+    const actions = pages.flatMap((body) => [...body.matchAll(/action="([^"]*)"/g)].map((m) => m[1]));
+    expect(new Set(actions)).toEqual(
+      new Set([
+        `${BASE}/api/releases/dismiss-all`,
+        `${BASE}/api/releases/1/dismiss`,
+        `${BASE}/api/apps/1/dismiss-all`,
+        `${BASE}/api/apps`,
+        `${BASE}/api/apps/1/delete`,
+      ]),
+    );
+  });
+
+  test("redirects return below the prefix", async () => {
+    const from = (path: string): Promise<string> => dismissFrom(send, ORIGIN + path, BASE);
+    expect(await from(`${BASE}/app/1?hide=1`)).toBe(`${BASE}/app/1?hide=1`);
+    expect(await from(BASE)).toBe(`${BASE}/`);
+    // Another app on the same host is not ours to send anyone to.
+    expect(await from("/roster")).toBe(`${BASE}/`);
+    expect(await from(`${BASE}-evil/roster`)).toBe(`${BASE}/`);
+    expect(await from(`${BASE}//evil.example/x`)).toBe(`${BASE}/`);
+
+    const admin = { "x-exedev-email": ADMIN };
+    expect(await locationAfter(send, `${BASE}/api/apps/1/dismiss-all`, admin)).toBe(`${BASE}/app/1`);
+    const referer = `${ORIGIN}${BASE}/roster`;
+    expect(await loginReturnFrom(send, { referer }, BASE)).toBe(`${BASE}/roster`);
+  });
+
+  test("stays below the prefix for any Referer", () => expectAllStayHome(send, BASE));
 });
