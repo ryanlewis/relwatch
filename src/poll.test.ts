@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { BACKFILL_DEPTH, GITHUB_PER_PAGE } from "./config.js";
 import { Store } from "./db.js";
-import { defaultSources, poll, type SourceRegistry } from "./poll.js";
+import { defaultSources, poll, type PollOptions, type SourceRegistry } from "./poll.js";
 import { SourceError, type FetchOptions, type FetchResult, type Source } from "./source/index.js";
 
 /** A source that replays scripted results and records what it was asked for. */
@@ -9,17 +10,17 @@ class FakeSource implements Source {
 
   constructor(
     readonly kind: "github" | "rss",
-    private readonly responder: (ref: string, opts: FetchOptions) => FetchResult,
+    readonly answer: (ref: string, opts: FetchOptions) => FetchResult,
   ) {}
 
   fetch(ref: string, opts: FetchOptions): Promise<FetchResult> {
     this.calls.push({ ref, opts });
-    return Promise.resolve(this.responder(ref, opts));
+    return Promise.resolve(this.answer(ref, opts));
   }
 }
 
 function ok(
-  releases: { ext_id: string; tag?: string; published_at?: string }[],
+  releases: { ext_id: string; tag?: string; published_at?: string | null | undefined }[],
   etag: string | null = null,
 ): FetchResult {
   return {
@@ -29,7 +30,7 @@ function ok(
       title: r.tag ?? r.ext_id,
       url: `https://example.com/${r.ext_id}`,
       notes: "notes",
-      published_at: r.published_at ?? "2026-07-06T10:00:00.000Z",
+      published_at: r.published_at === undefined ? "2026-07-06T10:00:00.000Z" : r.published_at,
     })),
     etag,
     notModified: false,
@@ -471,6 +472,149 @@ describe("poll — rate limiting", () => {
     expect(summary.rateLimited).toBe(false);
     expect(summary.failed).toHaveLength(1);
     expect(summary.inserted).toBe(1);
+    store.close();
+  });
+});
+
+/** `count` releases, newest first: v14, v13, … */
+function versions(count: number, published_at?: string | null) {
+  return Array.from({ length: count }, (_, i) => ({ ext_id: `v${count - i}`, published_at }));
+}
+
+describe("poll — more releases than a page holds", () => {
+  const PAGE = GITHUB_PER_PAGE;
+
+  /** An upstream holding `all`, which gives a poll the page it asks for. */
+  function upstream(all: Parameters<typeof ok>[0], full: "limit" | "source" = "limit") {
+    return new FakeSource("github", (_ref, opts) => {
+      if (opts.etag) return NOT_MODIFIED;
+      const page = ok(all.slice(0, opts.limit), 'W/"e"');
+      return all.length >= (opts.limit ?? 0) ? { ...page, full } : page;
+    });
+  }
+
+  /** Poll once, and return what was warned about. */
+  async function warningsFrom(store: Store, source: Source, opts?: PollOptions): Promise<string[]> {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await poll(store, registry(source), opts);
+      return warn.mock.calls.map(([line]) => String(line));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test("those beyond it never arrive, and the log says so", async () => {
+    const { store, app } = storeWithApp();
+    store.insertRelease({ app_id: app.id, ext_id: "v1" });
+    // v2 to v4 are what the page has no room for.
+    const source = upstream(versions(PAGE + 4));
+
+    const [line, ...more] = await warningsFrom(store, source);
+    expect(line).toContain("github:o/r");
+    expect(line).toContain(`raise RW_GITHUB_PER_PAGE (now ${PAGE})`);
+    expect(more).toEqual([]);
+
+    // The ETag is stored by now, so no later poll goes back for them.
+    expect(await warningsFrom(store, source)).toEqual([]);
+    const held = store.listAppHistory(app.id).map((r) => r.ext_id);
+    expect(held).toHaveLength(PAGE + 1);
+    for (const missed of ["v2", "v3", "v4"]) expect(held).not.toContain(missed);
+    store.close();
+  });
+
+  test("does not advise raising the setting when the source gives no more", async () => {
+    const { store } = storeWithApp();
+    const [line] = await warningsFrom(store, upstream(versions(PAGE), "source"));
+    expect(line).toContain("may have been missed");
+    expect(line).not.toContain("RW_GITHUB_PER_PAGE");
+    store.close();
+  });
+
+  test("a known `nightly` at the top does not hide the gap behind it", async () => {
+    const { store, app } = storeWithApp();
+    store.insertRelease({ app_id: app.id, ext_id: "nightly" });
+    const all = [{ ext_id: "nightly" }, ...versions(PAGE + 4)];
+    expect(await warningsFrom(store, upstream(all))).toHaveLength(1);
+    store.close();
+  });
+
+  test("nor does what a backfill has just added", async () => {
+    const { store } = storeWithApp();
+    const source = upstream(versions(PAGE + 4));
+    // Short on purpose, so quiet itself, though everything it returns is new.
+    expect(await warningsFrom(store, source, { backfill: true })).toEqual([]);
+    expect(store.counts().inbox).toBe(BACKFILL_DEPTH);
+
+    expect(await warningsFrom(store, source)).toHaveLength(1);
+    store.close();
+  });
+
+  test("a page that reaches something already stored has missed nothing", async () => {
+    const { store, app } = storeWithApp();
+    store.insertRelease({ app_id: app.id, ext_id: "v5" });
+    // An app polled earlier in the cycle, for which that same id is news.
+    store.markSeeded(store.upsertApp({ name: "A", kind: "github", ref: "a/a" }).id, "2020-01-01T00:00:00.000Z");
+    const page = upstream(versions(PAGE + 4));
+    const source = new FakeSource("github", (ref, opts) => (ref === "a/a" ? ok([{ ext_id: "v5" }]) : page.answer(ref, opts)));
+    expect(await warningsFrom(store, source)).toEqual([]);
+    expect(store.counts().inbox).toBe(PAGE + 1);
+    store.close();
+  });
+
+  test("nor has one with room to spare", async () => {
+    const { store } = storeWithApp();
+    expect(await warningsFrom(store, upstream(versions(PAGE - 1)))).toEqual([]);
+    store.close();
+  });
+
+  test("a page that reaches back before the watermark has only history behind it", async () => {
+    // What raising the setting on an app watched for years looks like.
+    const { store } = storeWithApp();
+    const all = [...versions(3), ...versions(PAGE, "2019-01-01T00:00:00.000Z").map((r) => ({ ...r, ext_id: `old-${r.ext_id}` }))];
+    expect(await warningsFrom(store, upstream(all))).toEqual([]);
+    expect(store.counts().inbox).toBe(3);
+    store.close();
+  });
+
+  test("a seeding poll stops short on purpose", async () => {
+    const { store } = storeWithApp("o/r", { seeded: false });
+    expect(await warningsFrom(store, upstream(versions(PAGE + 4)))).toEqual([]);
+    store.close();
+  });
+
+  test("an undated oldest entry counts only when the whole page is news", async () => {
+    // The poll after an undated feed was seeded: its older half is unseen and
+    // filed as news, with nothing to say that it is old.
+    const { store: seeded, app } = storeWithApp();
+    seeded.insertRelease({ app_id: app.id, ext_id: `v${PAGE + 4}` });
+    expect(await warningsFrom(seeded, upstream(versions(PAGE + 4, null)))).toEqual([]);
+    seeded.close();
+
+    const { store, app: other } = storeWithApp();
+    store.insertRelease({ app_id: other.id, ext_id: "v1" });
+    expect(await warningsFrom(store, upstream(versions(PAGE + 4, null)))).toHaveLength(1);
+    store.close();
+  });
+
+  test("a feed is held to the same page, and its lost entries are reported too", async () => {
+    const store = new Store(":memory:");
+    const ref = "https://x.test/feed";
+    store.markSeeded(store.upsertApp({ name: "R", kind: "rss", ref }).id, "2020-01-01T00:00:00.000Z");
+    const items = versions(PAGE + 4).map((r) => `<item><guid>${r.ext_id}</guid><pubDate>Mon, 06 Jul 2026 10:00:00 GMT</pubDate></item>`);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = Object.assign(
+      () => Promise.resolve(new Response(`<rss><channel>${items.join("")}</channel></rss>`)),
+      { preconnect: realFetch.preconnect },
+    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await poll(store, defaultSources());
+      expect(warn.mock.calls.map(([line]) => String(line))).toEqual([expect.stringContaining(`rss:${ref}`)]);
+    } finally {
+      warn.mockRestore();
+      globalThis.fetch = realFetch;
+    }
     store.close();
   });
 });

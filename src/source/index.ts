@@ -22,6 +22,13 @@ export interface FetchResult {
   etag: string | null;
   /** True when the server said 304 — nothing changed, nothing to do. */
   notModified: boolean;
+  /**
+   * Set when upstream sent at least as many as were asked for, so there may be
+   * more behind them: `limit` if asking for more would get them, `source` if
+   * this is all the source gives. Judged on what upstream sent, because
+   * `releases` lacks its drafts and unusable entries, and so can look short.
+   */
+  full?: "limit" | "source";
 }
 
 export interface FetchOptions {
