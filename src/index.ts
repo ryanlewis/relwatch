@@ -22,6 +22,22 @@ function buildProvider(): Provider {
   return new AiSdkProvider(BACKEND);
 }
 
+/**
+ * Write `text`, resolving once the reader has taken all of it or gone away.
+ *
+ * `process.exit` drops whatever a pipe has not accepted yet, so exiting straight
+ * after a write cuts a slow reader off at the pipe's 64 KiB, with nothing to say
+ * so. The error listener is for a reader that closes early (`| head`): without
+ * one, Bun reports the broken pipe as a crash and exits 1.
+ */
+function written(stream: NodeJS.WriteStream, text: string): Promise<void> {
+  if (!text) return Promise.resolve();
+  return new Promise((resolve) => {
+    stream.on("error", () => resolve());
+    stream.write(text, () => resolve());
+  });
+}
+
 function main(): void {
   // A subcommand reads the store and exits; bare `relwatch` runs the service,
   // so the systemd unit is unaffected. This comes first because a read must not
@@ -30,9 +46,11 @@ function main(): void {
   const args = Bun.argv.slice(2);
   if (args.length > 0) {
     const { stdout, stderr, code } = runCli(args, () => new Store(DB_PATH, { readonly: true }));
-    if (stdout) process.stdout.write(stdout);
-    if (stderr) process.stderr.write(stderr);
-    process.exit(code);
+    void Promise.all([
+      written(process.stdout, stdout),
+      written(process.stderr, stderr),
+    ]).then(() => process.exit(code));
+    return;
   }
 
   console.log(`[main] relwatch starting — ${describeConfig()}`);
