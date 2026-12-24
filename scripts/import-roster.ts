@@ -66,15 +66,27 @@ export function classify(feedUrl: string): { kind: AppKind; ref: string } {
   return { kind: "rss", ref: feedUrl };
 }
 
-export function toRoster(feeds: readonly MinifluxFeed[]): RosterEntry[] {
+function isFeed(value: unknown): value is MinifluxFeed {
+  return typeof value === "object" && value !== null;
+}
+
+export function toRoster(feeds: readonly unknown[]): RosterEntry[] {
   const entries: RosterEntry[] = [];
   const seen = new Set<string>();
 
-  for (const feed of feeds) {
-    if (!feed.feed_url) continue;
+  for (const [i, feed] of feeds.entries()) {
+    if (!isFeed(feed)) {
+      console.error(`[import] skipping feed ${i}: not an object`);
+      continue;
+    }
+    if (typeof feed.feed_url !== "string" || !feed.feed_url.trim()) {
+      console.error(`[import] skipping feed ${i} (${feed.title ?? "untitled"}): no feed_url`);
+      continue;
+    }
     try {
       const { kind, ref } = classify(feed.feed_url);
-      const key = `${kind}:${ref}`;
+      // GitHub ignores case in a repo's name. A feed's URL can depend on it.
+      const key = `${kind}:${kind === "github" ? ref.toLowerCase() : ref}`;
       if (seen.has(key)) continue; // two feeds pointing at one repo
       seen.add(key);
 
@@ -82,7 +94,7 @@ export function toRoster(feeds: readonly MinifluxFeed[]): RosterEntry[] {
         name: cleanName(feed.title, kind, ref),
         kind,
         ref,
-        homepage: feed.site_url ?? null,
+        homepage: feed.site_url?.trim() ? feed.site_url : null,
       });
     } catch (err) {
       // A feed we can't classify is reported, never silently dropped.
@@ -109,7 +121,7 @@ async function main(): Promise<void> {
   const body: unknown = await res.json();
   if (!Array.isArray(body)) throw new Error("Miniflux returned a non-array feed list");
 
-  const roster = toRoster(body.filter((f): f is MinifluxFeed => typeof f === "object" && f !== null));
+  const roster = toRoster(body);
   const github = roster.filter((r) => r.kind === "github").length;
   console.error(`[import] ${roster.length} apps (${github} github, ${roster.length - github} rss)`);
 
