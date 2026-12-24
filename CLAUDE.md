@@ -209,9 +209,9 @@ the expected answer, not `200`; `207` requires reading the per-channel map.
 
 `emailed_at` is marked only for the ids actually included, so anything the size
 cap dropped rolls into the next send. A release too big on its own is shortened
-instead: dropped, it would come back every day and hold up the rest. Byte
-budgets are counted in bytes, not characters: the caps are byte caps and titles
-carry emoji.
+instead: dropped, it would come back every day and hold up the rest. A dry run
+marks nothing, because nobody received it. Byte budgets are counted in bytes, not
+characters: the caps are byte caps and titles carry emoji.
 
 ### Scheduler (`src/scheduler.ts`)
 
