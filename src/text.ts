@@ -1,4 +1,4 @@
-// Making upstream text safe to cut and to put on one line.
+// Making upstream text safe to cut and to put on one line, and counts readable.
 //
 // JavaScript strings are UTF-16, so slice() will cut an emoji in half and leave
 // a lone surrogate. Nothing throws: it turns into U+FFFD on the way out, or an
@@ -8,6 +8,11 @@ const utf8 = new TextEncoder();
 
 export function byteLength(s: string): number {
   return utf8.encode(s).length;
+}
+
+/** "1 app", "2 apps". For nouns that only take an s. */
+export function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 
 /** Truncate to a UTF-8 byte budget. */

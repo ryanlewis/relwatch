@@ -6,7 +6,7 @@
 // restart, and "the digest quietly stopped" is precisely what this project
 // exists to notice.
 import { Cron } from "croner";
-import { DIGEST_CRON, POLL_CRON, TZ } from "./config.js";
+import { DEFAULT_DIGEST_CRON, DEFAULT_POLL_CRON, DIGEST_CRON, POLL_CRON, TZ } from "./config.js";
 import type { Store } from "./db.js";
 import { checkQuiet, runDigest, type DigestOptions } from "./digest/index.js";
 import { poll, type SourceRegistry } from "./poll.js";
@@ -57,10 +57,6 @@ export interface Scheduler {
   stop(): void;
 }
 
-/** The defaults a bad pattern falls back to, so the service still runs. */
-const FALLBACK_POLL_CRON = "0 */6 * * *";
-const FALLBACK_DIGEST_CRON = "0 8 * * *";
-
 /**
  * Validate a cron pattern, falling back loudly rather than throwing.
  *
@@ -91,8 +87,8 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
   // into the same rows. It only works because the callbacks below are async and
   // croner awaits them; returning early would make every run look instant.
   const options = { timezone: TZ, protect: true } as const;
-  const pollPattern = safeCron(POLL_CRON, FALLBACK_POLL_CRON, "RW_POLL_CRON");
-  const digestPattern = safeCron(DIGEST_CRON, FALLBACK_DIGEST_CRON, "RW_DIGEST_CRON");
+  const pollPattern = safeCron(POLL_CRON, DEFAULT_POLL_CRON, "RW_POLL_CRON");
+  const digestPattern = safeCron(DIGEST_CRON, DEFAULT_DIGEST_CRON, "RW_DIGEST_CRON");
 
   const pollJob = new Cron(pollPattern, options, async () => {
     await guard("poll", () => pollAndTriage(deps));

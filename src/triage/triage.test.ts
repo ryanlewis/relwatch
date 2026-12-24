@@ -976,6 +976,12 @@ describe("StubProvider", () => {
     expect(result.highlights).toEqual(["one", "two", "three"]);
   });
 
+  test("cuts a long bullet without splitting an emoji", async () => {
+    const notes = `- ${"a".repeat(119)}\u{1F680} and more`;
+    const { highlights } = await new StubProvider().triage({ ...INPUT, notes });
+    expect(highlights).toEqual(["a".repeat(119)]);
+  });
+
   test("returns no highlights when the notes are not a list", async () => {
     const stub = new StubProvider();
     expect((await stub.triage({ ...INPUT, notes: "Just prose." })).highlights).toEqual([]);

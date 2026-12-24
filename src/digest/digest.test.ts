@@ -692,7 +692,7 @@ describe("runDigest", () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]?.body["channels"]).toEqual(["ntfy"]);
     expect(calls[1]?.body["priority"]).toBe("high");
-    expect(calls[1]?.body["message"]).toMatch(/boom.*\b1 releases? roll/);
+    expect(calls[1]?.body["message"]).toEndWith("boom — 1 release will roll into tomorrow.");
     store.close();
   });
 

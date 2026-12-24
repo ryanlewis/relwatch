@@ -541,6 +541,14 @@ describe("GET /?format=json", () => {
 });
 
 describe("GET /?format=md", () => {
+  test("counts one of a thing in the singular, and none in the plural", async () => {
+    const store = new Store(":memory:");
+    expect(await md(store, "/?format=md")).toContain("0 unread · 0 apps · 0 releases · ");
+    const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" });
+    store.insertRelease({ app_id: app.id, ext_id: "r" });
+    expect(await md(store, "/?format=md")).toContain("1 unread · 1 app · 1 release · ");
+  });
+
   test("renders day sections, badges, highlights and a dismissable id", async () => {
     const { store, majorId } = seeded();
     const text = await md(store, "/?format=md");

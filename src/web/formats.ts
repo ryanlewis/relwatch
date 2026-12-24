@@ -11,7 +11,7 @@
 // there: it is applied to every interpolated value. URLs are the one exception,
 // and go through `markdownUrl`.
 import { inInbox, type App, type ReleaseWithApp } from "../db.js";
-import { oneLine } from "../text.js";
+import { counted, oneLine } from "../text.js";
 import { url } from "./auth.js";
 import {
   byDay,
@@ -293,7 +293,7 @@ export function inboxMarkdown(view: InboxView): string {
 
   return `${blocks(
     "# relwatch — inbox",
-    `${counts.inbox} unread · ${counts.apps} apps · ${counts.releases} releases · ${counts.pendingDigest} pending digest`,
+    `${counts.inbox} unread · ${counted(counts.apps, "app")} · ${counted(counts.releases, "release")} · ${counts.pendingDigest} pending digest`,
     applied.length === 0 ? null : `Filter: ${applied.join(" · ")}`,
     releases.length === 0
       ? view.all
@@ -318,7 +318,7 @@ export function appMarkdown(view: AppView): string {
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
     `${inline(app.kind)} · ${appRef(app, home)}${home}`,
-    `${total} release${total === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
+    `${counted(total, "release")} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
       ? total === 0
         ? "Nothing recorded for this app yet."
