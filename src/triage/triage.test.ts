@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { type FinishReason, JSONParseError, NoObjectGeneratedError } from "ai";
+import { type Backend, LLM_CONCURRENCY, RETRY_ATTEMPTS, RETRY_BASE_DELAY_MS } from "../config.js";
 import { Store } from "../db.js";
 import { AiSdkProvider, asProviderError, isRepairable } from "./aisdk.js";
 import { callWithRetry, ProviderError, toInput, triagePending, type Provider } from "./index.js";
@@ -39,6 +41,34 @@ const INPUT: ReleaseInput = {
   notes: "- Added a thing\n- Fixed another",
   url: "https://example.com/r",
 };
+
+/** What the SDK throws when the reply it assembled doesn't parse or validate. */
+function unusable(finishReason: FinishReason, text = "prose"): NoObjectGeneratedError {
+  return new NoObjectGeneratedError({
+    message: "No object generated: response did not match schema.",
+    text,
+    finishReason,
+    response: { id: "r", timestamp: new Date(0), modelId: "stub" },
+    usage: {
+      inputTokens: 1,
+      inputTokenDetails: { noCacheTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      outputTokens: 1,
+      outputTokenDetails: { textTokens: 1, reasoningTokens: 0 },
+      totalTokens: 2,
+    },
+  });
+}
+
+/** Run `work` with every backoff recorded instead of waited out. */
+async function recordDelays(work: () => Promise<unknown>): Promise<unknown[]> {
+  const sleep = spyOn(Bun, "sleep").mockResolvedValue(undefined);
+  try {
+    await work();
+    return sleep.mock.calls.map(([delay]) => delay);
+  } finally {
+    sleep.mockRestore();
+  }
+}
 
 /** Provider that replays a scripted sequence of outcomes and counts calls. */
 class ScriptedProvider implements Provider {
@@ -118,7 +148,9 @@ describe("prompts", () => {
 });
 
 describe("ProviderError", () => {
-  test("marks 5xx and 429 retryable", () => {
+  test("marks 5xx, 429, 408 and 409 retryable", () => {
+    expect(new ProviderError("too slow", 408).retryable).toBe(true);
+    expect(new ProviderError("conflict", 409).retryable).toBe(true);
     expect(new ProviderError("boom", 500).retryable).toBe(true);
     expect(new ProviderError("boom", 503).retryable).toBe(true);
     expect(new ProviderError("slow down", 429).retryable).toBe(true);
@@ -143,9 +175,13 @@ describe("callWithRetry", () => {
     expect(provider.calls).toBe(1);
   });
 
-  test("retries a 5xx and succeeds", async () => {
+  test("retries a 5xx after the configured delay and succeeds", async () => {
     const provider = new ScriptedProvider((n) => (n === 1 ? new ProviderError("boom", 500) : OK));
-    expect(await callWithRetry(provider, INPUT)).toEqual(OK);
+    // No options, so the delay is the real default.
+    const delays = await recordDelays(async () => {
+      expect(await callWithRetry(provider, INPUT)).toEqual(OK);
+    });
+    expect(delays).toEqual([RETRY_BASE_DELAY_MS]);
     expect(provider.calls).toBe(2);
   });
 
@@ -158,11 +194,32 @@ describe("callWithRetry", () => {
   });
 
   test("backs off exponentially between attempts", async () => {
-    const provider = new ScriptedProvider((n) => (n < 3 ? new ProviderError("down", 500) : OK));
+    const provider = new ScriptedProvider((n) => (n < 4 ? new ProviderError("down", 500) : OK));
+    const sleep = spyOn(Bun, "sleep");
     const start = performance.now();
-    await callWithRetry(provider, INPUT, { attempts: 3, baseDelayMs: 20 });
-    // 20ms then 40ms; assert the shape, not the exact figure.
-    expect(performance.now() - start).toBeGreaterThanOrEqual(55);
+    try {
+      await callWithRetry(provider, INPUT, { attempts: 4, baseDelayMs: 10 });
+      // Three delays, because two cannot tell doubling from adding.
+      expect(sleep.mock.calls).toEqual([[10], [20], [40]]);
+    } finally {
+      sleep.mockRestore();
+    }
+    // The delays are waited out, not just computed; assert the shape, not the
+    // exact figure.
+    expect(performance.now() - start).toBeGreaterThanOrEqual(65);
+  });
+
+  test("an abort during the backoff ends the wait", async () => {
+    // A Retry-After can hold this for a minute; a shutdown must not.
+    const provider = new ScriptedProvider(() => new ProviderError("slow down", 429));
+    const controller = new AbortController();
+    const pending = catchError(
+      callWithRetry(provider, INPUT, { baseDelayMs: 60_000, signal: controller.signal }),
+    );
+    setTimeout(() => controller.abort(), 5);
+
+    expect((await pending).message).toBe("slow down");
+    expect(provider.calls).toBe(1);
   });
 
   test("does not retry a 4xx", async () => {
@@ -325,13 +382,18 @@ describe("toInput", () => {
 });
 
 describe("isRepairable", () => {
-  test("treats a schema mismatch as repairable", () => {
-    const err = new Error("response did not match schema");
-    expect(isRepairable(err)).toBe(true);
+  test("treats a finished answer that doesn't fit as repairable", () => {
+    expect(isRepairable(unusable("stop"))).toBe(true);
+    // Stopped at the token limit or by a filter: the model's answer all the
+    // same, and one that the same prompt would get again.
+    expect(isRepairable(unusable("length"))).toBe(true);
+    expect(isRepairable(unusable("content-filter"))).toBe(true);
+  });
 
-    const typeErr = new Error("value did not match");
-    typeErr.name = "AI_TypeValidationError";
-    expect(isRepairable(typeErr)).toBe(true);
+  test("does not treat a garbled event as repairable", () => {
+    // Bare, this is an SSE event that didn't parse, not the model's answer:
+    // the SDK wraps that in NoObjectGeneratedError.
+    expect(isRepairable(new JSONParseError({ text: "{oops", cause: null }))).toBe(false);
   });
 
   test("does not treat transport failures as repairable", () => {
@@ -388,11 +450,7 @@ describe("AiSdkProvider — validate/repair", () => {
     const prompts: string[] = [];
     const provider = new AiSdkProvider("anthropic", (prompt) => {
       prompts.push(prompt);
-      if (prompts.length === 1) {
-        const err = new Error("response did not match schema");
-        err.name = "AI_TypeValidationError";
-        return Promise.reject(err);
-      }
+      if (prompts.length === 1) return Promise.reject(unusable("stop", "I like it!"));
       return Promise.resolve(OK);
     });
 
@@ -401,15 +459,14 @@ describe("AiSdkProvider — validate/repair", () => {
     // The second prompt is the repair one: it carries the failure back.
     expect(prompts[1]).toContain("could not be used");
     expect(prompts[1]).toContain("did not match schema");
+    expect(prompts[1]).toContain("I like it!");
   });
 
   test("gives up after one repair, so a structurally broken model can't loop", async () => {
     let calls = 0;
     const provider = new AiSdkProvider("anthropic", () => {
       calls++;
-      const err = new Error("response did not match schema");
-      err.name = "AI_TypeValidationError";
-      return Promise.reject(err);
+      return Promise.reject(unusable("stop"));
     });
 
     expect(await catchError(provider.triage(INPUT, AbortSignal.timeout(1_000)))).toBeInstanceOf(
@@ -436,11 +493,7 @@ describe("AiSdkProvider — validate/repair", () => {
     let calls = 0;
     const provider = new AiSdkProvider("anthropic", () => {
       calls++;
-      if (calls === 1) {
-        const err = new Error("did not match schema");
-        err.name = "AI_TypeValidationError";
-        return Promise.reject(err);
-      }
+      if (calls === 1) return Promise.reject(unusable("stop"));
       return Promise.reject(Object.assign(new Error("boom"), { statusCode: 500 }));
     });
 
@@ -469,26 +522,212 @@ describe("AiSdkProvider — validate/repair", () => {
   });
 });
 
-describe("AiSdkProvider — a refused request", () => {
+describe("AiSdkProvider — over HTTP", () => {
   const realFetch = globalThis.fetch;
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
 
+  /** Answer every request with `respond`, and keep the bodies that were sent. */
+  function stubFetch(respond: () => Response): string[] {
+    const bodies: string[] = [];
+    const handler = (_url: unknown, init?: RequestInit): Promise<Response> => {
+      bodies.push(typeof init?.body === "string" ? init.body : "");
+      return Promise.resolve(respond());
+    };
+    globalThis.fetch = Object.assign(handler, { preconnect: realFetch.preconnect });
+    return bodies;
+  }
+
+  const BACKENDS = [
+    {
+      backend: "openai-responses",
+      answer: (text: string) => openaiStream(openaiEvents(text)),
+    },
+    { backend: "anthropic", answer: anthropicAnswer },
+  ] as const;
+
+  for (const { backend, answer } of BACKENDS) {
+    test(`${backend}: returns the triage from a single request`, async () => {
+      const bodies = stubFetch(() => answer(JSON.stringify(OK)));
+
+      expect(await callWithRetry(new AiSdkProvider(backend), INPUT, NO_BACKOFF)).toEqual(OK);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toContain("Added a thing");
+    });
+
+    test(`${backend}: output that never fits the schema costs the call and one repair`, async () => {
+      const bodies = stubFetch(() => answer(JSON.stringify({ ...OK, verdict: "critical" })));
+
+      const err = await catchError(callWithRetry(new AiSdkProvider(backend), INPUT, NO_BACKOFF));
+
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toContain("could not be used");
+      expect(err).toBeInstanceOf(ProviderError);
+      if (err instanceof ProviderError) expect(err.retryable).toBe(false);
+    });
+
+    test(`${backend}: a repeated 529 costs one request per attempt and keeps its status`, async () => {
+      const bodies = stubFetch(() => overloaded());
+
+      // Default attempts on purpose: this is the budget the README promises.
+      const err = await catchError(
+        callWithRetry(new AiSdkProvider(backend), INPUT, { baseDelayMs: 0 }),
+      );
+
+      expect(bodies).toHaveLength(RETRY_ATTEMPTS);
+      expect(err).toBeInstanceOf(ProviderError);
+      if (err instanceof ProviderError) expect(err.status).toBe(529);
+    });
+  }
+
+  const CUT_OFF = [
+    ["cut off mid-answer", () => openaiStream(openaiEvents('{"verdict": "ma').slice(0, -2))],
+    ["cut off before it answered", () => openaiStream([])],
+    [
+      "the server failed part-way",
+      () =>
+        openaiStream([
+          ...openaiEvents('{"verdict": "ma').slice(0, -2),
+          { type: "response.failed", sequence_number: 1, response: { error: null } },
+        ]),
+    ],
+    [
+      "garbled in transit",
+      () => new Response(`data: {oops\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    ],
+  ] as const;
+
+  for (const [what, respond] of CUT_OFF) {
+    test(`openai-responses: a stream ${what} is retried, not repaired`, async () => {
+      let calls = 0;
+      const bodies = stubFetch(() =>
+        ++calls < 3 ? respond() : openaiStream(openaiEvents(JSON.stringify(OK))),
+      );
+
+      const provider = new AiSdkProvider("openai-responses");
+      expect(await callWithRetry(provider, INPUT, NO_BACKOFF)).toEqual(OK);
+      expect(bodies).toHaveLength(3);
+      // There is no complete answer to repair, so each go is the original ask.
+      expect(bodies[1]).toBe(bodies[0]);
+      expect(bodies[2]).toBe(bodies[0]);
+    });
+  }
+
+  test("anthropic: a whole answer with no usable stop reason is repaired, not retried", async () => {
+    // The SDK calls this "other" too, but nothing here streams: the reply
+    // arrived complete, so it is an answer that doesn't fit.
+    for (const reason of [null, "something_new"]) {
+      const bodies = stubFetch(() => anthropicAnswer("I like this release!", reason));
+      // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
+      await catchError(callWithRetry(new AiSdkProvider("anthropic"), INPUT, NO_BACKOFF));
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toContain("I like this release!");
+    }
+  });
+
+  const LENGTH_LIMITED = [
+    {
+      backend: "openai-responses",
+      respond: () =>
+        openaiStream([
+          ...openaiEvents('{"verdict": "ma').slice(0, -1),
+          {
+            type: "response.incomplete",
+            response: {
+              incomplete_details: { reason: "max_output_tokens" },
+              usage: { input_tokens: 1, output_tokens: 1 },
+            },
+          },
+        ]),
+    },
+    { backend: "anthropic", respond: () => anthropicAnswer('{"verdict": "ma', "max_tokens") },
+  ] as const;
+
+  for (const { backend, respond } of LENGTH_LIMITED) {
+    test(`${backend}: an answer stopped at the token limit gets the repair and no retry`, async () => {
+      const bodies = stubFetch(respond);
+      await catchError(callWithRetry(new AiSdkProvider(backend), INPUT, NO_BACKOFF));
+      expect(bodies).toHaveLength(2);
+    });
+  }
+
+  /** The waits between attempts when every reply is a 429 with `headers`. */
+  function delaysFor(headers: Record<string, string>, backend: Backend = "anthropic") {
+    stubFetch(() => overloaded(429, headers));
+    return recordDelays(() =>
+      catchError(callWithRetry(new AiSdkProvider(backend), INPUT, { attempts: 3, baseDelayMs: 7 })),
+    );
+  }
+
+  test("waits as long as Retry-After asks, on both backends", async () => {
+    expect(await delaysFor({ "retry-after": "20" })).toEqual([20_000, 20_000]);
+    expect(await delaysFor({ "retry-after": "20" }, "openai-responses")).toEqual([20_000, 20_000]);
+  });
+
+  test("prefers the finer retry-after-ms", async () => {
+    const headers = { "retry-after-ms": "1500", "retry-after": "20" };
+    expect(await delaysFor(headers)).toEqual([1_500, 1_500]);
+    expect(await delaysFor({ ...headers, "retry-after-ms": "soon" })).toEqual([20_000, 20_000]);
+  });
+
+  test("reads a Retry-After given as an HTTP date", async () => {
+    const at = new Date(Date.now() + 30_000).toUTCString();
+    for (const delay of await delaysFor({ "retry-after": at })) {
+      // The date has whole seconds, so up to one of them is lost.
+      expect(delay).toBeGreaterThan(25_000);
+      expect(delay).toBeLessThanOrEqual(30_000);
+    }
+  });
+
+  test("a Retry-After never shortens the exponential backoff", async () => {
+    // Zero would otherwise spend every attempt within milliseconds.
+    expect(await delaysFor({ "retry-after": "0" })).toEqual([7, 14]);
+    expect(await delaysFor({ "retry-after-ms": "10" })).toEqual([10, 14]);
+  });
+
+  test("gives up on the release when asked to wait more than a minute", async () => {
+    expect(await delaysFor({ "retry-after": "60" })).toEqual([60_000, 60_000]);
+    expect(await delaysFor({ "retry-after": "61" })).toEqual([]);
+  });
+
+  test("a gateway asking for an hour ends the sweep, leaving the rest untouched", async () => {
+    const store = storeWithPending(LLM_CONCURRENCY + 3);
+    const bodies = stubFetch(() => overloaded(429, { "retry-after": "3600" }));
+    const log = spyOn(console, "warn");
+    try {
+      const summary = await triagePending(store, new AiSdkProvider("anthropic"));
+
+      // Only the calls already under way when the first answer came back.
+      expect(bodies).toHaveLength(LLM_CONCURRENCY);
+      expect(summary).toEqual({ triaged: 0, failed: LLM_CONCURRENCY });
+      const untouched = store.listReleases().filter((r) => r.triage_error === null);
+      expect(untouched).toHaveLength(3);
+      expect(store.untriagedReleases()).toHaveLength(LLM_CONCURRENCY + 3);
+      expect(log.mock.calls.flat().join("\n")).toContain("3 releases left for the next sweep");
+    } finally {
+      log.mockRestore();
+      store.close();
+    }
+  });
+
+  test("falls back to exponential backoff on an unusable Retry-After", async () => {
+    const past = new Date(Date.now() - 30_000).toUTCString();
+    for (const value of ["soon", "-5", "", "20 minutes", past]) {
+      // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
+      expect(await delaysFor({ "retry-after": value })).toEqual([7, 14]);
+    }
+  });
+
   test("rejects with the gateway's status instead of never settling", async () => {
     // The exact shape seen in production: the SDK logged a 401 and left
     // `.object` pending forever, and the timeout had nothing left to abort.
-    let calls = 0;
-    const handler = (): Promise<Response> => {
-      calls++;
-      return Promise.resolve(refusal());
-    };
-    globalThis.fetch = Object.assign(handler, { preconnect: realFetch.preconnect });
+    const bodies = stubFetch(refusal);
 
     const provider = new AiSdkProvider("openai-responses");
     const err = await catchError(provider.triage(INPUT, AbortSignal.timeout(1_000)));
 
-    expect(calls).toBe(1);
+    expect(bodies).toHaveLength(1);
     expect(err).toBeInstanceOf(ProviderError);
     if (err instanceof ProviderError) {
       expect(err.status).toBe(401);
@@ -496,6 +735,45 @@ describe("AiSdkProvider — a refused request", () => {
     }
   });
 });
+
+/** Both SDK providers read the message from this shape; 529 is Anthropic's overload. */
+function overloaded(status = 529, headers: Record<string, string> = {}): Response {
+  const body = { type: "error", error: { type: "overloaded_error", message: "Overloaded" } };
+  return Response.json(body, { status, headers });
+}
+
+/** A non-streaming Messages reply whose one text block is `text`. */
+function anthropicAnswer(text: string, stopReason: string | null = "end_turn"): Response {
+  return Response.json({
+    type: "message",
+    id: "msg_1",
+    model: "stub",
+    role: "assistant",
+    content: [{ type: "text", text }],
+    stop_reason: stopReason,
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  });
+}
+
+/** The Responses events for a reply whose one output item is `text`. */
+function openaiEvents(text: string): object[] {
+  const item = { type: "message", id: "item_1" };
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  return [
+    { type: "response.created", response: { id: "resp_1", created_at: 0, model: "stub" } },
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_text.delta", item_id: item.id, delta: text },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { usage } },
+  ];
+}
+
+function openaiStream(events: object[]): Response {
+  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
 
 /** What the OpenAI-shaped gateway answers when it rejects the VM's credential. */
 function refusal(): Response {

@@ -6,7 +6,7 @@
 // Same schema, same return type.
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
-import { generateObject, NoObjectGeneratedError, streamObject } from "ai";
+import { APICallError, generateObject, NoObjectGeneratedError, streamObject } from "ai";
 import {
   ANTHROPIC_API_KEY,
   ANTHROPIC_BASE,
@@ -63,12 +63,11 @@ export class AiSdkProvider implements Provider {
     } catch (err) {
       if (!isRepairable(err)) throw asProviderError(err);
 
-      const raw = NoObjectGeneratedError.isInstance(err) ? (err.text ?? "") : "";
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = err.message;
       console.warn(`[triage] repairing unusable output for ${release.app}: ${reason}`);
 
       try {
-        return await this.generate(buildRepairPrompt(release, raw, reason), signal);
+        return await this.generate(buildRepairPrompt(release, err.text ?? "", reason), signal);
       } catch (repairErr) {
         // Second failure: the caller records triage_error and the release
         // renders untriaged. It is never dropped.
@@ -90,6 +89,13 @@ const anthropic = createAnthropic({
   apiKey: ANTHROPIC_API_KEY,
 });
 
+/**
+ * The SDK's own retries, off. `callWithRetry` owns the attempt budget; left at
+ * its default of 2, the SDK makes three requests inside each of our attempts,
+ * then throws a RetryError that has dropped the HTTP status the policy reads.
+ */
+const SDK_MAX_RETRIES = 0;
+
 const openaiGenerate: Generate = async (prompt, abortSignal) => {
   let failure: unknown;
   const stream = streamObject({
@@ -98,6 +104,7 @@ const openaiGenerate: Generate = async (prompt, abortSignal) => {
     system: SYSTEM_PROMPT,
     prompt,
     abortSignal,
+    maxRetries: SDK_MAX_RETRIES,
     // store:false is mandatory on this tier, and streaming is why it must be
     // streamObject rather than generateObject. max_output_tokens is rejected
     // outright, so it is deliberately not set anywhere.
@@ -129,7 +136,22 @@ const openaiGenerate: Generate = async (prompt, abortSignal) => {
   for await (const partial of stream.partialObjectStream) void partial;
 
   if (failure !== undefined) throw failure;
-  return await stream.object;
+  try {
+    return await stream.object;
+  } catch (err) {
+    // A stream that ends without its closing event is still reported as
+    // finished, with reason "other" ("error" if the server failed part-way),
+    // and its half an answer then fails to parse like a bad one. There is
+    // nothing complete to repair, so it goes to the backoff loop instead. Only
+    // here: without a stream, "other" is just a stop reason the SDK can't map.
+    if (
+      NoObjectGeneratedError.isInstance(err) &&
+      (err.finishReason === "other" || err.finishReason === "error")
+    ) {
+      throw new ProviderError(`reply cut off in transit: ${err.message}`);
+    }
+    throw err;
+  }
 };
 
 const anthropicGenerate: Generate = async (prompt, abortSignal) => {
@@ -139,6 +161,7 @@ const anthropicGenerate: Generate = async (prompt, abortSignal) => {
     system: SYSTEM_PROMPT,
     prompt,
     abortSignal,
+    maxRetries: SDK_MAX_RETRIES,
   });
   return object;
 };
@@ -147,26 +170,31 @@ const anthropicGenerate: Generate = async (prompt, abortSignal) => {
  * A repairable failure is one where the model answered but the answer didn't
  * fit the schema. A transport failure, a 429 or a timeout is not repairable by
  * re-prompting — the retry/backoff layer above owns those.
+ *
+ * An answer stopped at the token limit counts as answered: the same prompt meets
+ * the same limit however long we back off, while the repair at least asks
+ * differently.
+ *
+ * A bare JSONParseError or TypeValidationError is a garbled event on the wire;
+ * the SDK wraps the ones that are about the answer.
  */
-export function isRepairable(err: unknown): boolean {
-  if (NoObjectGeneratedError.isInstance(err)) return true;
-  // Zod validation surfacing through the SDK under a few names depending on
-  // where in the pipeline it failed.
-  if (err instanceof Error) {
-    return /TypeValidationError|JSONParseError|did not match schema/i.test(
-      `${err.name} ${err.message}`,
-    );
-  }
-  return false;
+export function isRepairable(err: unknown): err is NoObjectGeneratedError {
+  return NoObjectGeneratedError.isInstance(err);
 }
 
-/** Normalise an SDK error into one carrying an HTTP status, for the retry policy. */
+/** Normalise an SDK error into one carrying what the retry policy reads. */
 export function asProviderError(err: unknown): ProviderError {
   if (err instanceof ProviderError) return err;
 
   const message = err instanceof Error ? err.message : String(err);
-  const status = extractStatus(err);
-  const wrapped = new ProviderError(message, status);
+  const wrapped = new ProviderError(message, extractStatus(err), {
+    // A complete answer that doesn't fit the schema has no status either, but
+    // it is not a transport error. Read as one, a failed repair sends the
+    // backoff loop round to buy the call and its repair again: six calls for
+    // one bad release.
+    retryable: isRepairable(err) ? false : undefined,
+    retryAfterMs: APICallError.isInstance(err) ? parseRetryAfter(err.responseHeaders) : undefined,
+  });
   if (err instanceof Error) wrapped.stack = err.stack;
   return wrapped;
 }
@@ -179,4 +207,29 @@ function extractStatus(err: unknown): number | undefined {
     if (typeof value === "number") return value;
   }
   return undefined;
+}
+
+/**
+ * The wait a response asked for, or undefined if it named none we can read.
+ *
+ * The SDK only honours these headers inside the retry loop we turned off.
+ * `retry-after-ms` is OpenAI's finer-grained variant, so it goes first.
+ */
+function parseRetryAfter(headers: Record<string, string> | undefined): number | undefined {
+  const ms = parseDecimal(headers?.["retry-after-ms"]);
+  if (ms !== undefined) return ms;
+
+  const value = headers?.["retry-after"];
+  const seconds = parseDecimal(value);
+  if (seconds !== undefined) return seconds * 1000;
+
+  // Otherwise it is an HTTP date. One already past says nothing about how long
+  // to wait, and an unparseable one is NaN, which fails the comparison too.
+  const untilDate = Date.parse(value ?? "") - Date.now();
+  return untilDate > 0 ? untilDate : undefined;
+}
+
+/** Strict, because `Number("")` is 0: a blank header would mean "retry now". */
+function parseDecimal(value: string | undefined): number | undefined {
+  return value !== undefined && /^\d+(\.\d+)?$/.test(value) ? Number(value) : undefined;
 }
