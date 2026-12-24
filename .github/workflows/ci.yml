@@ -30,6 +30,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # The checkout itself needs the token; the log it is read for does not.
+          persist-credentials: false
 
       - name: Subjects follow Conventional Commits
         env:
@@ -96,7 +98,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Later steps run code from npm. Left to its default, checkout keeps the
+      # job's token where any of it could read it, and nothing here needs git.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # bun-version-file keeps CI on the same runtime as a developer's checkout,
       # so bumping it is a one-line change in one place.
