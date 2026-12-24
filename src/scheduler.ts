@@ -63,7 +63,7 @@ interface Scheduler {
  * A rejected pattern used to take the whole service down at startup, which
  * under `Restart=on-failure` is a crash loop: no dashboard, no polling, no
  * digest. Observed for real — systemd splits `Environment=` on whitespace, so
- * an unquoted six-field cron value arrives as just its first field, `0`.
+ * an unquoted five-field cron value arrives as just its first field, `0`.
  * Falling back keeps every other surface working while the log says exactly
  * what is wrong and how to fix it.
  */

@@ -80,7 +80,7 @@ export function toInput(r: ReleaseWithApp): ReleaseInput {
  * Triage every untriaged release in the store.
  *
  * A failure is recorded against the release and never propagates: the release
- * renders untriaged ("Not triaged" in the email, unbadged on the dashboard)
+ * renders untriaged ("Not triaged" in the email, a badge on the dashboard)
  * rather than being dropped, and `triaged_at` stays NULL so a later sweep can
  * pick it up again.
  *

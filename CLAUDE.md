@@ -70,13 +70,17 @@ config ←──────────── everything (env parsing; read onc
    │
   web    digest
    ↑       ↑
-   └── scheduler ──┘        index.ts wires store + server + cron together
+   │   scheduler ──→ poll, triage
+   │                        index.ts wires store + server + cron together
    │
   cli                       index.ts dispatches on argv before any of that
 ```
 
 `src/db.ts` is the seam: `poll`, `triage`, `web` and `digest` all meet through
-the `Store`, and none of them import each other.
+the `Store`, and none of them import each other, except that `digest/render.ts`
+takes its escaping and dates from `web/html.ts`. `src/text.ts` (cutting and
+flattening upstream text) and `src/ref.ts` (what a GitHub ref means) are leaves:
+they import nothing of ours, so even the store can use them.
 
 ### One view, four renderings
 
@@ -92,12 +96,13 @@ disagreement `inInbox` exists to prevent one level down. A filter added to a
 route belongs in the builder, not in the route.
 
 Markdown has no escaping story the way HTML does, so `inline()` is applied to
-every interpolated value, exactly as the `html` tag is. It flattens whitespace
-*before* escaping: the dangerous character is the newline, because a title
-carrying one and a `## ` opens a section a reader cannot tell from ours. URLs
-are the exception: `safeUrl` decides what may be printed at all, and
-`markdownUrl` percent-encodes the rest, because a backslash would become part of
-the link.
+every interpolated value, exactly as the `html` tag is, and `lineStart()` to one
+that begins a line. It flattens whitespace, through the `oneLine` it shares with
+the digest's text part, *before* escaping: the dangerous character is the
+newline, because a title carrying one and a `## ` opens a section a reader
+cannot tell from ours. URLs are the exception: `safeUrl` decides what may be
+printed at all, and `markdownUrl` percent-encodes the rest, because a backslash
+would become part of the link.
 
 ### The CLI (`src/cli.ts`)
 
@@ -121,15 +126,16 @@ them:
 
 - **dismissed** — something the operator did. Suppresses the release from a
   digest that hasn't gone out yet.
-- **backfilled** — something the release *is*. Written by the seeding poll;
-  never triaged, never emailed, never in the inbox.
+- **backfilled** — something the release *is*. Set when the row is inserted, by
+  the watermark rules below; never triaged, never emailed, never in the inbox.
 - **emailed** — it went out. Does *not* auto-dismiss: a release sits in the
   inbox until it is acknowledged, however it was seen.
 
 The inbox means **news awaiting acknowledgement**: undismissed *and* not
 backfilled. `listReleases`, `counts().inbox`, the app page's tallies and
 `dismissAll` all have to share that one definition, or the header, the list and
-the button disagree with each other. `?all=1` passes both include flags, so
+the button disagree with each other. In SQL it is `releaseFilter`; `inInbox` is
+the same test on a row already read. `?all=1` passes both include flags, so
 "all" means all.
 
 ### The seed watermark
@@ -137,7 +143,9 @@ the button disagree with each other. `?all=1` passes both include flags, so
 `apps.seeded_at` is stamped on an app's first successful poll and never moves.
 Anything published before it is history, however late it is discovered. An app
 with **no** watermark is being seeded by definition, so everything that poll
-returns is history too.
+returns is history too. A release with no date can't be compared: a routine poll
+calls it news unless the app has nothing stored yet, and a backfill calls it
+history.
 
 This is load-bearing rather than defensive. Backfill reads `RW_BACKFILL_DEPTH`
 per app while a routine poll reads `RW_GITHUB_PER_PAGE`, so the first poll after
@@ -151,7 +159,14 @@ replaced.
 A failure for one app is logged and skipped, never fatal to the cycle. The
 `Source` interface is the only thing that knows a wire format; `github.ts` uses
 conditional requests and stores the ETag **only after rows land**, so a crash
-mid-insert can't leave an ETag claiming we hold releases we never wrote.
+mid-insert can't leave an ETag claiming we hold releases we never wrote. A
+backfill of a seeded app leaves the ETag alone for the same reason: it can read
+fewer releases than a poll does.
+
+`source/xml.ts` cuts a feed into items before the XML parser sees it, so an
+unclosed tag can't put one release's text under another's id. `rss.ts` then
+parses each item twice, once for its `ext_id` and once for display: decode the
+id as the text is decoded, and a whole feed comes back as news.
 
 GitHub reports an exhausted anonymous quota as a plain `403`, indistinguishable
 from a private repo without reading `x-ratelimit-remaining`. `SourceError`
@@ -179,6 +194,11 @@ The `for await (… ) void partial` loop is not stylistic.
 A failed triage stores `triage_error`, leaves `triaged_at` NULL for a later
 sweep, and never drops the release — it renders as "not triaged".
 
+`callWithRetry` owns the whole attempt budget. The SDK's own retries are off,
+because they multiply ours and drop the status the policy reads. An answer that
+doesn't fit the schema gets one repair and no retry, and a `Retry-After`
+over 60 s ends the sweep, leaving the rest untouched for the next one.
+
 ### Digest (`src/digest/`)
 
 **Never retry a send.** Delivery through hubbub is at-least-once with no
@@ -188,8 +208,10 @@ releases — the one failure mode that self-heals. Any 2xx is success; `202` is
 the expected answer, not `200`; `207` requires reading the per-channel map.
 
 `emailed_at` is marked only for the ids actually included, so anything the size
-cap dropped rolls into the next send. Byte budgets are counted in bytes, not
-characters: the caps are byte caps and titles carry emoji.
+cap dropped rolls into the next send. A release too big on its own is shortened
+instead: dropped, it would come back every day and hold up the rest. Byte
+budgets are counted in bytes, not characters: the caps are byte caps and titles
+carry emoji.
 
 ### Scheduler (`src/scheduler.ts`)
 

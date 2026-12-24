@@ -42,7 +42,7 @@ export function durationEnv(raw: string | undefined, fallbackMs: number): number
   return Math.floor(value * mult);
 }
 
-/** `0`/`false`/unset are false; anything else is true. */
+/** `1`/`true`/`yes` and `0`/`false`/`no`; anything else, or unset, is the fallback. */
 export function boolEnv(raw: string | undefined, fallback: boolean): boolean {
   if (raw === undefined || raw.trim() === "") return fallback;
   const v = raw.trim().toLowerCase();
@@ -66,6 +66,8 @@ export function expandHome(p: string): string {
 //                      and rejects max_output_tokens. That constraint is the
 //                      reason the provider seam in triage/ exists.
 //   anthropic        — plain Messages API, no such constraints.
+//
+// RW_BACKEND=stub is not in the list: index.ts looks for it before using BACKEND.
 export const BACKENDS = ["openai-responses", "anthropic"] as const;
 export type Backend = (typeof BACKENDS)[number];
 
@@ -92,7 +94,7 @@ export const LLM_CONCURRENCY = intEnv(process.env.RW_LLM_CONCURRENCY, 4, 1);
 // A single transient spike request hung past 110 s where every other run took
 // 3-4 s. No job may hang the service, so every LLM call carries this abort.
 export const LLM_TIMEOUT_MS = durationEnv(process.env.RW_TIMEOUT, 90_000);
-// Retry only on 5xx/429 — a 4xx is our bug and retrying just burns quota.
+// Attempts in total. ProviderError in triage/index.ts says which failures get one.
 export const RETRY_ATTEMPTS = intEnv(process.env.RW_RETRY_ATTEMPTS, 3, 1);
 export const RETRY_BASE_DELAY_MS = intEnv(process.env.RW_RETRY_BASE_DELAY_MS, 2_000, 0);
 
@@ -113,7 +115,7 @@ export const HOST = process.env.RW_HOST?.trim() || "0.0.0.0";
  *
  * Normalised to either "" (root) or a leading-slash, no-trailing-slash prefix,
  * so `BASE_PATH + "/app/1"` is always well-formed. Every link, form action and
- * redirect must go through `url()` in web/routes.ts rather than hardcoding a
+ * redirect must go through `url()` in web/auth.ts rather than hardcoding a
  * path — a sub-path deployment breaks silently otherwise, with forms POSTing
  * to a 404 that looks like a permissions problem.
  */
@@ -161,12 +163,12 @@ export const TZ = process.env.RW_TZ ?? "Europe/London";
 // --- Sources ---------------------------------------------------------------
 // Unauthenticated GitHub allows 60 req/hr, which a few dozen feeds every 6 h sits
 // well under. If it ever bites, drop a fine-grained read-only PAT at this path and
-// the poller picks it up — no code change.
+// restart: the poller reads it once — no code change.
 export const GITHUB_TOKEN_FILE = expandHome(
   process.env.RW_GITHUB_TOKEN_FILE ?? "~/.config/relwatch/github-token",
 );
 export const GITHUB_PER_PAGE = intEnv(process.env.RW_GITHUB_PER_PAGE, 10, 1);
-// How deep the first poll of an app reaches. Five is a guess, so it is a knob:
+// How deep `seed-roster.ts --backfill` reaches. Five is a guess, so it is a knob:
 // revising it is an env change rather than a redeploy.
 export const BACKFILL_DEPTH = intEnv(process.env.RW_BACKFILL_DEPTH, 5, 0);
 export const SOURCE_TIMEOUT_MS = durationEnv(process.env.RW_SOURCE_TIMEOUT, 20_000);
@@ -176,7 +178,7 @@ export const USER_AGENT =
 // --- Digest / hubbub -------------------------------------------------------
 // No default: the digest has nowhere to go until an operator names their hub, and
 // a placeholder host would turn "unconfigured" into a connection error at 08:00
-// rather than at startup.
+// rather than the plain "RW_HUBBUB_BASE is not set" that send.ts gives.
 export const HUBBUB_BASE = (process.env.RW_HUBBUB_BASE ?? "").replace(/\/+$/, "");
 // The hubbub API key, expected 0600. Read at call time rather than at boot, so a
 // rotated key doesn't need a service restart.

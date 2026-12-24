@@ -94,9 +94,9 @@ a tree that type-checks against no released combination.',
       groupName: 'vercel ai sdk',
     },
     {
-      description: 'The Bun runtime pinned in .bun-version is the floor a \
-builder has to meet, not a dependency — raising it is a decision about who can \
-still build this, so it arrives alone and never grouped. CI follows on its own \
+      description: 'The Bun runtime pinned in .bun-version is the one the \
+deploy binary embeds, not a dependency — raising it changes what the service \
+runs on, so it arrives alone and never grouped. CI follows on its own \
 because the workflow reads bun-version-file.',
       matchFileNames: ['.bun-version'],
       groupName: 'bun runtime',

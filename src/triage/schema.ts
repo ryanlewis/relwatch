@@ -10,7 +10,7 @@ export const TriageSchema = z.object({
   /** One line of flavour — what changed, stated as a fact about the release. */
   summary: z.string(),
   breaking: z.boolean(),
-  /** Up to 3 — the dashboard has room for them, the email lists them under major. */
+  /** Up to 3 — the dashboard and the email list them for every verdict. */
   highlights: z.array(z.string()).max(3),
 });
 
