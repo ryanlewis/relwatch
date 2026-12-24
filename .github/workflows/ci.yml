@@ -50,6 +50,13 @@ jobs:
             # First push of a branch has no "before" to diff against, so the
             # whole history is the range. Everything in it already conforms.
             range="$AFTER"
+          elif ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # A force-push can leave "before" on no branch, so checkout never
+            # fetched it. Which commits are new is then unknowable, and failing
+            # would block a correct push that no re-run could fix, so this too
+            # checks the whole history: more than was pushed, never less.
+            echo "::notice::$BEFORE is not in this checkout, so checking every commit"
+            range="$AFTER"
           else
             range="$BEFORE..$AFTER"
           fi
@@ -58,7 +65,14 @@ jobs:
           pattern="^($types)(\([a-z0-9,/-]+\))?!?: [^ ].*$"
           failed=0
 
-          for sha in $(git rev-list --no-merges "$range"); do
+          # Read before the loop, not in its header: `set -e` ignores a command
+          # that fails there, so an unreadable range passed with nothing checked.
+          if ! shas=$(git rev-list --no-merges "$range"); then
+            echo "::error::could not read the commit range $range"
+            exit 1
+          fi
+
+          for sha in $shas; do
             subject=$(git log --format=%s -1 "$sha")
             short=$(git rev-parse --short "$sha")
 
