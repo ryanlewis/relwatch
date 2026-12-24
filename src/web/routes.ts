@@ -4,7 +4,8 @@
 // needs no client JavaScript and no build step. That includes app removal:
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
 import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
-import { deriveAppName, repoName } from "../source/index.js";
+import { repoName } from "../ref.js";
+import { deriveAppName } from "../source/index.js";
 import { identify, refuseCrossSite, requireAdmin, returnPath, stripBase, url } from "./auth.js";
 import {
   appJson,

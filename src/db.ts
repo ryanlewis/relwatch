@@ -7,7 +7,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { repoName } from "./source/index.js";
+import { repoName } from "./ref.js";
 
 export type AppKind = "github" | "rss";
 export type Verdict = "major" | "interesting" | "maintenance";

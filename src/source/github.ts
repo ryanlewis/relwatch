@@ -7,10 +7,10 @@
 // in without a code change if that ever bites.
 import { readFileSync } from "node:fs";
 import { GITHUB_PER_PAGE, GITHUB_TOKEN_FILE, SOURCE_TIMEOUT_MS, USER_AGENT } from "../config.js";
+import { repoParts } from "../ref.js";
 import {
   clampNotes,
   normaliseDate,
-  repoParts,
   rethrow,
   SourceError,
   type FetchOptions,
