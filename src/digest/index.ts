@@ -4,7 +4,7 @@ import { counted } from "../text.js";
 import { renderDigest } from "./render.js";
 import { alert, sendDigest, type SendResult } from "./send.js";
 
-export interface DigestRunResult {
+interface DigestRunResult {
   /** Releases the digest covered. 0 means nothing was sent, by design. */
   sent: number;
   skipped: boolean;

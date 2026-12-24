@@ -32,7 +32,7 @@ function isVerdict(value: unknown): value is Verdict {
   return VERDICTS.some((v) => v === value);
 }
 
-export interface RouteContext {
+interface RouteContext {
   store: Store;
   /** Injected in tests so rendered relative times are stable. */
   now?: number;
@@ -318,8 +318,9 @@ async function addApp(req: Request, store: Store): Promise<Response> {
     );
   }
 
-  // Without a name, an app already there keeps the one it was given.
-  const name = form.get("name")?.trim() || existing?.name || defaultName(kind, stored);
+  // Without a name, an app already there keeps the one it was given, and a new one
+  // is named by the same rule as the roster import.
+  const name = form.get("name")?.trim() || existing?.name || deriveAppName(kind, stored);
   const app = store.upsertApp({ name, kind, ref: stored });
   console.log(`[web] roster: added ${kind}:${app.ref} as #${app.id}`);
 
@@ -395,13 +396,4 @@ async function readForm(req: Request): Promise<Map<string, string>> {
     if (typeof v === "string") entries.set(k, v);
   }
   return entries;
-}
-
-/**
- * A sensible display name so the roster form's name field can stay optional.
- * Shares its rule with the roster import, so an app added through the dashboard
- * is named the same way as one that came from Miniflux.
- */
-export function defaultName(kind: AppKind, ref: string): string {
-  return deriveAppName(kind, ref);
 }

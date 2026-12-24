@@ -31,7 +31,7 @@ export function readHubbubKey(path = HUBBUB_KEY_FILE): string {
   return key;
 }
 
-export interface NotifyPayload {
+interface NotifyPayload {
   title: string;
   message: string;
   html?: string;

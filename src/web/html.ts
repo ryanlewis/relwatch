@@ -435,7 +435,7 @@ const SCRIPT = `
 })();
 `;
 
-export interface LayoutOptions {
+interface LayoutOptions {
   title: string;
   body: SafeHtml;
   /** True on views that keep dismissed releases on screen (per-app history). */

@@ -90,7 +90,6 @@ function release(over: Partial<ReleaseWithApp> = {}): ReleaseWithApp {
     app_name: "Neovim",
     app_kind: "github",
     app_ref: "neovim/neovim",
-    app_homepage: null,
     ...over,
   };
 }

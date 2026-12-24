@@ -61,7 +61,7 @@ export class ProviderError extends Error {
   }
 }
 
-export interface TriageSummary {
+interface TriageSummary {
   triaged: number;
   failed: number;
 }
@@ -90,9 +90,9 @@ export function toInput(r: ReleaseWithApp): ReleaseInput {
 export async function triagePending(
   store: Store,
   provider: Provider,
-  opts: { limit?: number; signal?: AbortSignal; retry?: RetryOptions } = {},
+  opts: { retry?: RetryOptions } = {},
 ): Promise<TriageSummary> {
-  const pending = store.untriagedReleases(opts.limit ?? 200);
+  const pending = store.untriagedReleases();
   if (pending.length === 0) return { triaged: 0, failed: 0 };
 
   const limit = pLimit(LLM_CONCURRENCY);
@@ -108,10 +108,7 @@ export async function triagePending(
           return;
         }
         try {
-          const result = await callWithRetry(provider, toInput(release), {
-            ...opts.retry,
-            ...(opts.signal ? { signal: opts.signal } : {}),
-          });
+          const result = await callWithRetry(provider, toInput(release), opts.retry);
           store.saveTriage(release.id, result);
           summary.triaged++;
         } catch (err) {

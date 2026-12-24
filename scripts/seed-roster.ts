@@ -10,15 +10,9 @@
 // is already seeded, it leaves anything dated since then as news; undated
 // releases it had not seen are filed as history, and the poll log counts them.
 import { BACKFILL_DEPTH, DB_PATH } from "../src/config.js";
-import { Store, type AppKind } from "../src/db.js";
+import { Store } from "../src/db.js";
 import { poll } from "../src/poll.js";
-
-interface RosterEntry {
-  name: string;
-  kind: AppKind;
-  ref: string;
-  homepage?: string | null;
-}
+import type { RosterEntry } from "./import-roster.js";
 
 export function parseRoster(raw: string): RosterEntry[] {
   const body: unknown = JSON.parse(raw);
