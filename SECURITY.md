@@ -97,9 +97,10 @@ Roughly in the order I would worry about them:
 - **Reaching a mutation without clearing `requireAdmin`**, in a deployment
   where assumption 1 actually holds.
 
-- **Open redirect.** Mutations bounce the caller back via `Referer`, taking
-  only the path for exactly this reason. A way to make a mutation redirect
-  off-origin is a finding.
+- **Open redirect.** Mutations bounce the caller back via `Referer`, and only to
+  a path that matches one of the dashboard's own pages; anything else goes to a
+  fixed fallback. So does the return address handed to the login page. A way to
+  make either leave the dashboard is a finding.
 
 - **SQL injection.** Every query is parameterised through `bun:sqlite`. A path
   where feed-derived data reaches SQL as text is a finding.

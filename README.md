@@ -203,6 +203,8 @@ inline script is an enhancement layered over forms that work without it.
 | `POST /api/apps` | admin | `{kind, ref, name?}` |
 | `DELETE /api/apps/:id` | admin | Soft delete; `POST /api/apps/:id/delete` for forms |
 
+`HEAD` answers as `GET` does on the four `GET` routes, without a body.
+
 `/healthz` sits outside `RW_BASE_PATH`, so an uptime check needn't know where
 the dashboard is mounted.
 
@@ -282,8 +284,9 @@ header** — behind the exe.dev proxy it is the user's verified identity;
 reached directly it is whatever the caller typed. `RW_ADMIN_EMAILS` is empty by
 default so an unconfigured deployment has no admins rather than trusting the
 first identity it is handed. Anonymous callers reaching for an admin affordance
-are redirected to the proxy's login; a signed-in non-admin gets a plain `403`,
-because redirecting them would loop.
+are redirected to the proxy's login, which returns them to the page they were
+on; a signed-in non-admin gets a plain `403`, because redirecting them would
+loop.
 
 See [SECURITY.md](SECURITY.md) for what that assumption does and does not
 cover.
