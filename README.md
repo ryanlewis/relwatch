@@ -81,8 +81,8 @@ apps were not.
 
 A response that doesn't validate gets exactly one repair attempt with its own
 output fed back. If that fails too, the error is stored and the release renders
-as "not triaged" — never dropped. Each poll triages at most 200 releases, oldest
-first, and logs how many are left for the next.
+as "not triaged" — never dropped. Each poll triages at most 200 releases,
+starting with those never tried, and logs how many are left for the next.
 
 **Two surfaces, one store.** The dashboard is the archive and the acknowledgement
 queue; the digest is the push notification. They read the same SQLite file.

@@ -590,15 +590,19 @@ export class Store {
   }
 
   /**
-   * Releases awaiting triage, oldest first. Backfilled history is never triaged.
-   * There can be more than `limit`: `countUntriaged` is how a caller says so.
+   * Releases awaiting triage. Backfilled history is never triaged. There can be
+   * more than `limit`: `countUntriaged` is how a caller says so.
+   *
+   * Never-tried ones first, then those that failed, oldest first in each. A
+   * release that fails every time stays on this list for good, so by age alone
+   * each one takes a place from newer releases, and `limit` of them take it all.
    */
   untriagedReleases(limit = 200): ReleaseWithApp[] {
     return this.db
       .query<ReleaseWithAppRow, [number]>(
         `${RELEASE_WITH_APP_SELECT}
          WHERE ${UNTRIAGED}
-         ORDER BY r.id ASC
+         ORDER BY r.triage_error IS NOT NULL, r.id
          LIMIT ?`,
       )
       .all(limit)

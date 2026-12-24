@@ -125,7 +125,7 @@ export async function triagePending(
   if (left > 0) {
     const why = heldOff
       ? `gateway asked for more than ${MAX_RETRY_AFTER_MS / 1000}s`
-      : `a sweep takes ${pending.length} at most`;
+      : `this sweep took ${pending.length}`;
     console.warn(`[triage] ${why}; ${counted(left, "release")} left for the next sweep`);
   }
   console.log(

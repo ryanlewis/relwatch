@@ -378,7 +378,7 @@ describe("triagePending", () => {
       const provider = new ScriptedProvider((n) => (n === 1 ? new ProviderError("bad", 400) : OK));
       expect(await triagePending(store, provider)).toEqual({ triaged: 199, failed: 1 });
       expect(warn.mock.calls).toEqual([
-        ["[triage] a sweep takes 200 at most; 2 releases left for the next sweep"],
+        ["[triage] this sweep took 200; 2 releases left for the next sweep"],
       ]);
 
       warn.mockClear();
@@ -388,6 +388,27 @@ describe("triagePending", () => {
       warn.mockRestore();
       store.close();
     }
+  });
+
+  test("releases that always fail do not keep a newer one from being tried", async () => {
+    const store = storeWithPending(200);
+    const provider: Provider = {
+      name: "picky",
+      triage: ({ tag }) =>
+        tag === "good" ? Promise.resolve(OK) : Promise.reject(new ProviderError("bad", 400)),
+    };
+    expect(await triagePending(store, provider)).toEqual({ triaged: 0, failed: 200 });
+
+    // Oldest first alone would give the 200 every place in this sweep, and in
+    // every one after it.
+    const app = store.listApps()[0]!;
+    for (const ext_id of ["new1", "new2"]) {
+      store.insertRelease({ app_id: app.id, ext_id, tag: "good" });
+    }
+    expect(await triagePending(store, provider)).toEqual({ triaged: 2, failed: 198 });
+    const done = store.listReleases().filter((r) => r.verdict !== null);
+    expect(done.map((r) => r.ext_id).toSorted()).toEqual(["new1", "new2"]);
+    store.close();
   });
 
   test("never triages backfilled history", async () => {
