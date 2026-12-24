@@ -161,7 +161,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_HUBBUB_BASE` | *(none)* | **Required for the digest** |
 | `RW_HUBBUB_KEY_FILE` | `~/.config/relwatch/hubbub-key` | `0600`, read at call time |
 | `RW_MAX_HTML_BYTES` | `122880` | Render guard under hubbub's 128 KiB cap |
-| `RW_DRY_RUN` | `0` | Digest goes to a temp file; nothing is sent |
+| `RW_DRY_RUN` | `0` | Digest goes to a temp file; nothing is sent, and its releases stay pending for the next real one |
 
 Numeric and duration knobs fall back to their default on garbage rather than
 propagating `NaN`. A typo'd `RW_LLM_CONCURRENCY` would otherwise make every

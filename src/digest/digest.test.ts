@@ -666,6 +666,49 @@ describe("runDigest", () => {
     store.close();
   });
 
+  test("a dry run leaves its releases for the next real digest", async () => {
+    const store = storeWithReleases(["major", "maintenance"]);
+    const before = store.digestSet();
+    const calls = stubHubbub(() => ({ status: 202 }));
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const dry = await runDigest(store, { key: KEY, base: BASE, dryRun: true });
+      await Bun.file(dry.result!.path!).delete();
+
+      expect(dry).toMatchObject({ sent: 0, skipped: false, result: { dryRun: true } });
+      expect(calls).toHaveLength(0);
+      expect(store.digestSet()).toEqual(before);
+      const lines = log.mock.calls.map(([line]) => String(line));
+      expect(lines.at(-1)).toBe("[digest] dry run — 2 releases still pending");
+    } finally {
+      log.mockRestore();
+    }
+
+    const real = await runDigest(store, { key: KEY, base: BASE, dryRun: false });
+    expect(real.sent).toBe(2);
+    expect(calls[0]?.body["message"]).toContain("2 new releases");
+    expect(store.digestSet()).toHaveLength(0);
+    store.close();
+  });
+
+  test("RW_DRY_RUN marks nothing either, with no option passed", () => {
+    // The scheduler passes none, so this is the path a deployment takes. There is
+    // no hub in the environment: if the setting were missed, nothing could be sent.
+    const printed = evalWithEnv(
+      { RW_DRY_RUN: "1" },
+      `import { Store } from "./db.ts";
+       import { runDigest } from "./digest/index.ts";
+       const store = new Store(":memory:");
+       const app = store.upsertApp({ name: "N", kind: "github", ref: "n/n" });
+       store.insertRelease({ app_id: app.id, ext_id: "1" });
+       const { result } = await runDigest(store);
+       await Bun.file(result.path).delete();
+       console.log(JSON.stringify({ dryRun: result.dryRun, pending: store.digestSet().length }));`,
+    );
+    expect(JSON.parse(printed.split("\n").at(-1)!)).toEqual({ dryRun: true, pending: 1 });
+  });
+
   test("leaves emailed_at unset on failure so tomorrow covers it", async () => {
     const store = storeWithReleases(["major"]);
     stubHubbub((body) => (body["channels"] ? { status: 500, text: "boom" } : { status: 202 }));

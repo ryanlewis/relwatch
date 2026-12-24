@@ -5,7 +5,7 @@ import { renderDigest } from "./render.js";
 import { alert, sendDigest, type SendResult } from "./send.js";
 
 interface DigestRunResult {
-  /** Releases the digest covered. 0 means nothing was sent, by design. */
+  /** Releases emailed, and so marked. 0 if none were pending, the send failed, or it was a dry run. */
   sent: number;
   skipped: boolean;
   result?: SendResult;
@@ -54,6 +54,13 @@ export async function runDigest(store: Store, opts: DigestOptions = {}): Promise
       opts,
     );
     if (!alerted.ok) console.error(`[digest] alert failed too: ${alerted.error ?? "unknown"}`);
+    return { sent: 0, skipped: false, result };
+  }
+
+  // Nobody received it, so nothing is marked: these would otherwise be in no
+  // real digest, ever.
+  if (result.dryRun) {
+    console.log(`[digest] dry run — ${counted(releases.length, "release")} still pending`);
     return { sent: 0, skipped: false, result };
   }
 
