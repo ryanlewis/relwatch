@@ -324,6 +324,14 @@ describe("triage", () => {
     s.close();
   });
 
+  test("the triage worklist is oldest first, so a backlog past its limit is worked through", () => {
+    const s = freshStore();
+    const app = seedApp(s);
+    for (const ext_id of ["a", "b", "c"]) s.insertRelease({ app_id: app.id, ext_id });
+    expect(s.untriagedReleases(2).map((r) => r.ext_id)).toEqual(["a", "b"]);
+    s.close();
+  });
+
   test("backfilled history is never on the triage worklist", () => {
     const s = freshStore();
     const app = seedApp(s);
@@ -407,13 +415,11 @@ describe("digestSet", () => {
       name: "Neovim",
       kind: "github",
       ref: "neovim/neovim",
-      homepage: "https://neovim.io",
     });
     s.insertRelease({ app_id: app.id, ext_id: "r" });
     const [row] = s.digestSet();
     expect(row?.app_name).toBe("Neovim");
     expect(row?.app_ref).toBe("neovim/neovim");
-    expect(row?.app_homepage).toBe("https://neovim.io");
     s.close();
   });
 });

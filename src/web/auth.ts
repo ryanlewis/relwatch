@@ -11,21 +11,17 @@
 // process, so Caddy must forward the header and must not accept a client's own.
 import { ADMIN_EMAILS, BASE_PATH, DASHBOARD_URL } from "../config.js";
 
-export const EMAIL_HEADER = "x-exedev-email";
-export const USER_ID_HEADER = "x-exedev-userid";
+const EMAIL_HEADER = "x-exedev-email";
 
-export interface Identity {
+interface Identity {
   email: string | null;
-  userId: string | null;
   isAdmin: boolean;
 }
 
 export function identify(req: Request): Identity {
   const email = req.headers.get(EMAIL_HEADER)?.trim().toLowerCase() || null;
-  const userId = req.headers.get(USER_ID_HEADER)?.trim() || null;
   return {
     email,
-    userId,
     isAdmin: email !== null && ADMIN_EMAILS.includes(email),
   };
 }
@@ -118,8 +114,7 @@ function isOwnOrigin(origin: string, req: Request, dashboardUrl: string): boolea
 
 /** Absolute path within this app, honouring the sub-path it is mounted at. */
 export function url(path = "/"): string {
-  const suffix = path.startsWith("/") ? path : `/${path}`;
-  return `${BASE_PATH}${suffix === "/" ? "/" : suffix}`;
+  return `${BASE_PATH}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 /**

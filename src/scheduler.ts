@@ -52,7 +52,7 @@ export async function guard(name: string, job: () => Promise<void>): Promise<boo
   }
 }
 
-export interface Scheduler {
+interface Scheduler {
   jobs: Cron[];
   stop(): void;
 }

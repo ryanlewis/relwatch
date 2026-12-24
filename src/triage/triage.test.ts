@@ -370,15 +370,6 @@ describe("triagePending", () => {
     store.close();
   });
 
-  test("honours the limit", async () => {
-    const store = storeWithPending(5);
-    const summary = await triagePending(store, new ScriptedProvider(() => OK), { limit: 2 });
-    expect(summary.triaged).toBe(2);
-    // Oldest first, so a backlog longer than the limit is worked through.
-    expect(store.untriagedReleases().map((r) => r.id)).toEqual([3, 4, 5]);
-    store.close();
-  });
-
   test("never triages backfilled history", async () => {
     const store = new Store(":memory:");
     const app = store.upsertApp({ name: "N", kind: "github", ref: "n/n" });
@@ -722,7 +713,6 @@ describe("AiSdkProvider — over HTTP", () => {
       const event = { type: "error", sequence_number: 1, error: { type, code, message: "no" } };
       for (const sent of [[], openaiEvents("{").slice(0, -2)]) {
         const bodies = stubFetch(() => openaiStream([...sent, event]));
-        // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
         const err = await catchError(
           callWithRetry(new AiSdkProvider("openai-responses"), INPUT, NO_BACKOFF),
         );
@@ -737,7 +727,6 @@ describe("AiSdkProvider — over HTTP", () => {
     // arrived complete, so it is an answer that doesn't fit.
     for (const reason of [null, "something_new"]) {
       const bodies = stubFetch(() => anthropicAnswer("I like this release!", reason));
-      // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
       await catchError(callWithRetry(new AiSdkProvider("anthropic"), INPUT, NO_BACKOFF));
       expect(bodies).toHaveLength(2);
       expect(bodies[1]).toContain("I like this release!");
@@ -839,7 +828,6 @@ describe("AiSdkProvider — over HTTP", () => {
   test("falls back to exponential backoff on an unusable Retry-After", async () => {
     const past = new Date(Date.now() - 30_000).toUTCString();
     for (const value of ["soon", "-5", "", "20 minutes", past]) {
-      // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
       expect(await delaysFor({ "retry-after": value })).toEqual([7, 14]);
     }
   });

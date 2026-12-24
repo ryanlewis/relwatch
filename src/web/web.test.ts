@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { BASE_PATH } from "../config.js";
 import { Store } from "../db.js";
+import { deriveAppName } from "../source/index.js";
 import { evalWithEnv } from "../test-eval.js";
 import { identify, loginUrl, requireAdmin, stripBase, url } from "./auth.js";
 import { dayKey, dayLabel, h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
-import { defaultName, handle } from "./routes.js";
+import { handle } from "./routes.js";
 
 // Matches src/test-env.ts, which puts this address in RW_ADMIN_EMAILS.
 const ADMIN = "admin@example.com";
@@ -304,10 +305,6 @@ describe("identify", () => {
     expect(evalWithEnv({}, code)).toBe("false,false,false");
     expect(evalWithEnv({ RW_ADMIN_EMAILS: " , " }, code)).toBe("false,false,false");
   });
-
-  test("reads the user id header when present", () => {
-    expect(identify(req("/", { headers: { "x-exedev-userid": "u123" } })).userId).toBe("u123");
-  });
 });
 
 describe("requireAdmin", () => {
@@ -349,44 +346,44 @@ describe("url and stripBase", () => {
   });
 });
 
-describe("defaultName", () => {
+describe("deriveAppName", () => {
   test("uses the repo name for GitHub apps", () => {
-    expect(defaultName("github", "neovim/neovim")).toBe("neovim");
-    expect(defaultName("github", "sharkdp/bat.git")).toBe("bat");
+    expect(deriveAppName("github", "neovim/neovim")).toBe("neovim");
+    expect(deriveAppName("github", "sharkdp/bat.git")).toBe("bat");
   });
 
   test("prefers the owner when the repo name is generic", () => {
     // `cli/cli` and `httpie/cli` both reducing to "cli" is the collision this
     // rule exists to prevent — it was live on the real roster.
-    expect(defaultName("github", "httpie/cli")).toBe("httpie");
-    expect(defaultName("github", "someorg/core")).toBe("someorg");
-    expect(defaultName("github", "someorg/docs")).toBe("someorg");
-    expect(defaultName("github", "someorg/API")).toBe("someorg"); // case-insensitive
+    expect(deriveAppName("github", "httpie/cli")).toBe("httpie");
+    expect(deriveAppName("github", "someorg/core")).toBe("someorg");
+    expect(deriveAppName("github", "someorg/docs")).toBe("someorg");
+    expect(deriveAppName("github", "someorg/API")).toBe("someorg"); // case-insensitive
   });
 
   test("uses a curated override where the ref carries no usable name", () => {
     // Neither half of `cli/cli` says "GitHub", so no heuristic recovers it.
-    expect(defaultName("github", "cli/cli")).toBe("github-cli");
-    expect(defaultName("github", "CLI/CLI")).toBe("github-cli");
-    expect(defaultName("github", "https://github.com/cli/cli/releases.atom")).toBe("github-cli");
+    expect(deriveAppName("github", "cli/cli")).toBe("github-cli");
+    expect(deriveAppName("github", "CLI/CLI")).toBe("github-cli");
+    expect(deriveAppName("github", "https://github.com/cli/cli/releases.atom")).toBe("github-cli");
   });
 
   test("an override does not leak onto a same-named repo under another owner", () => {
-    expect(defaultName("github", "someoneelse/cli")).toBe("someoneelse");
+    expect(deriveAppName("github", "someoneelse/cli")).toBe("someoneelse");
   });
 
   test("keeps a distinctive repo name even under a well-known owner", () => {
-    expect(defaultName("github", "astral-sh/uv")).toBe("uv");
-    expect(defaultName("github", "anthropics/claude-code")).toBe("claude-code");
+    expect(deriveAppName("github", "astral-sh/uv")).toBe("uv");
+    expect(deriveAppName("github", "anthropics/claude-code")).toBe("claude-code");
   });
 
   test("uses the hostname for feeds", () => {
-    expect(defaultName("rss", "https://www.obsidian.md/changelog.xml")).toBe("obsidian.md");
+    expect(deriveAppName("rss", "https://www.obsidian.md/changelog.xml")).toBe("obsidian.md");
   });
 
   test("falls back to the raw ref when it isn't a URL", () => {
-    expect(defaultName("rss", "not a url")).toBe("not a url");
-    expect(defaultName("github", "")).toBe("");
+    expect(deriveAppName("rss", "not a url")).toBe("not a url");
+    expect(deriveAppName("github", "")).toBe("");
   });
 });
 

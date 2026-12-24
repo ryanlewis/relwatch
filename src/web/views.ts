@@ -45,7 +45,6 @@ export function limitReached(count: number, limit: number | undefined): boolean 
 
 export interface InboxView {
   releases: ReleaseWithApp[];
-  apps: App[];
   isAdmin: boolean;
   /** Active verdict filter, if any. */
   verdict?: Verdict | undefined;
@@ -138,7 +137,7 @@ export function renderApp(view: AppView): string {
     <p class="meta">
       ${app.kind} · <code>${app.ref}</code>${home ? html` · <a href="${home}">homepage</a>` : ""}
     </p>
-    <p class="label tally">
+    <p class="label">
       ${counted(total, "release")} ·
       <strong data-count="app-inbox">${inbox}</strong> in inbox ·
       <span data-count="app-dismissed">${dismissed}</span> dismissed ·
@@ -275,7 +274,7 @@ export function renderRoster(view: RosterView): string {
 // contains — which exclusions, which cap — is decided once here, so `relwatch
 // inbox` and the dashboard cannot answer the same question differently.
 
-export interface InboxQuery {
+interface InboxQuery {
   verdict?: Verdict | undefined;
   appId?: number | undefined;
   all?: boolean;
@@ -295,7 +294,6 @@ export function buildInboxView(store: Store, q: InboxQuery = {}): InboxView {
       ...(q.appId ? { appId: q.appId } : {}),
       limit: INBOX_LIMIT,
     }),
-    apps: store.listApps(),
     isAdmin: q.isAdmin === true,
     verdict: q.verdict,
     appId: q.appId,

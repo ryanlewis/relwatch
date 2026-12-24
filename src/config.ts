@@ -119,7 +119,7 @@ export const HOST = process.env.RW_HOST?.trim() || "0.0.0.0";
  */
 export function normaliseBasePath(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
-  if (trimmed === "" || trimmed === "/") return "";
+  if (trimmed === "") return "";
   return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 

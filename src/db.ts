@@ -58,10 +58,9 @@ export interface ReleaseWithApp extends Release {
   app_name: string;
   app_kind: AppKind;
   app_ref: string;
-  app_homepage: string | null;
 }
 
-export interface NewApp {
+interface NewApp {
   name: string;
   kind: AppKind;
   ref: string;
@@ -79,7 +78,7 @@ export interface NewRelease {
   backfilled?: boolean;
 }
 
-export interface TriageResult {
+interface TriageResult {
   verdict: Verdict;
   summary: string;
   breaking: boolean;
@@ -114,7 +113,7 @@ export interface AppTallies {
   history: number;
 }
 
-export interface InboxFilter extends InboxScope {
+interface InboxFilter extends InboxScope {
   /** Undismissed only (the default inbox) vs everything (the "all" view). */
   includeDismissed?: boolean;
   /**
@@ -163,7 +162,6 @@ interface ReleaseWithAppRow extends ReleaseRow {
   app_name: string;
   app_kind: AppKind;
   app_ref: string;
-  app_homepage: string | null;
 }
 
 // --- Migrations ------------------------------------------------------------
@@ -316,7 +314,6 @@ function decodeReleaseWithApp(row: ReleaseWithAppRow): ReleaseWithApp {
     app_name: row.app_name,
     app_kind: row.app_kind,
     app_ref: row.app_ref,
-    app_homepage: row.app_homepage,
   };
 }
 
@@ -346,13 +343,12 @@ const RELEASE_WITH_APP_SELECT = `
   SELECT r.*,
          a.name     AS app_name,
          a.kind     AS app_kind,
-         a.ref      AS app_ref,
-         a.homepage AS app_homepage
+         a.ref      AS app_ref
   FROM releases r
   JOIN apps a ON a.id = r.app_id
 `;
 
-export interface StoreOptions {
+interface StoreOptions {
   /**
    * Open for reading only: no parent directory, no migrations, and a missing
    * file is an error rather than a new empty database.

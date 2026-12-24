@@ -31,7 +31,7 @@ import {
  * One generation attempt. Returns the parsed object, or throws — the caller
  * turns a throw into the repair retry.
  */
-export type Generate = (prompt: string, signal: AbortSignal) => Promise<Triage>;
+type Generate = (prompt: string, signal: AbortSignal) => Promise<Triage>;
 
 export class AiSdkProvider implements Provider {
   readonly name: string;
