@@ -113,8 +113,12 @@ Roughly in the order I would worry about them:
   - DNS rebinding over plain http, where the attacker's name resolves to relwatch
     and so `Origin` and `Host` agree. A proxy that only answers to its own
     hostnames stops it.
-  - clickjacking. A click on the real dashboard inside another site's frame is the
-    dashboard's own request.
+
+- **Clickjacking.** A click on the real dashboard inside another site's frame is
+  the dashboard's own request, so the check above can't see it. Every page is sent
+  with `Content-Security-Policy: frame-ancestors 'none'`, which tells the browser
+  not to show it in a frame. A page sent without it is a finding. It does nothing
+  if a proxy in front replaces that header with its own.
 
 - **Open redirect.** Mutations bounce the caller back via `Referer`, and only to
   a path that matches one of the dashboard's own pages; anything else goes to a
