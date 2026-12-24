@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { BASE_PATH } from "../config.js";
 import { Store } from "../db.js";
+import { evalWithEnv } from "../test-eval.js";
 import { identify, loginUrl, requireAdmin, stripBase, url } from "./auth.js";
-import { h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
+import { dayKey, dayLabel, h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
 import { defaultName, handle } from "./routes.js";
 
 // Matches src/test-env.ts, which puts this address in RW_ADMIN_EMAILS.
@@ -205,6 +206,71 @@ describe("timeAgo", () => {
 });
 
 // --- auth ------------------------------------------------------------------
+
+/** The day a release this many hours old is filed under. RW_TZ is Europe/London here. */
+function filed(now: string, hoursAgo: number): string {
+  const ms = Date.parse(now);
+  return dayLabel(dayKey(new Date(ms - hoursAgo * 3_600_000).toISOString(), ""), ms);
+}
+
+describe("day sections", () => {
+  test.each([
+    ["Pacific/Auckland", ["2026-07-26", "2026-07-25"]],
+    ["America/Los_Angeles", ["2026-07-25", "2026-07-24"]],
+  ])("follow RW_TZ: %s", (zone, expected) => {
+    // Both came out on the 25th in UTC, so one section would mean RW_TZ is ignored.
+    const code = `
+      import { Store } from "./db.ts";
+      import { handle } from "./web/routes.ts";
+      const store = new Store(":memory:");
+      const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" });
+      for (const at of ["2026-07-25T12:30:00.000Z", "2026-07-25T06:30:00.000Z"]) {
+        store.insertRelease({ app_id: app.id, ext_id: at, tag: at, published_at: at });
+      }
+      const now = Date.parse("2026-07-30T09:00:00Z");
+      const res = await handle(new Request("http://localhost/?format=md"), { store, now });
+      console.log((await res.text()).match(/^## .*/gm).join());
+    `;
+    expect(evalWithEnv({ RW_TZ: zone }, code)).toBe(expected.map((d) => `## ${d}`).join());
+  });
+});
+
+describe("dayLabel", () => {
+  test("names today and yesterday, and dates the rest", () => {
+    expect(filed("2026-07-26T09:00:00Z", 1)).toBe("today");
+    expect(filed("2026-07-26T09:00:00Z", 24)).toBe("yesterday");
+    expect(filed("2026-07-26T09:00:00Z", 48)).toBe("2026-07-24");
+    expect(filed("2026-01-01T09:00:00Z", 24)).toBe("yesterday");
+    expect(dayLabel("")).toBe("undated");
+  });
+
+  test("late on a 25-hour day, 24 hours ago is still today", () => {
+    // 25 October 2026 ends at 24:00 GMT, having begun at 00:00 BST.
+    expect(filed("2026-10-25T23:30:00Z", 24)).toBe("today");
+    expect(filed("2026-10-25T23:30:00Z", 25)).toBe("yesterday");
+  });
+
+  test("early after a 23-hour day, 24 hours ago is the day before yesterday", () => {
+    // 00:30 BST on 30 March 2026.
+    expect(filed("2026-03-29T23:30:00Z", 23)).toBe("yesterday");
+    expect(filed("2026-03-29T23:30:00Z", 24)).toBe("2026-03-28");
+  });
+
+  test("holds where the clocks change at midnight", () => {
+    // Havana skips 00:00 to 01:00 on 8 March 2026, and has it twice on 1 November.
+    const code = `
+      import { dayLabel } from "./web/html.ts";
+      const spring = Date.parse("2026-03-09T04:30:00Z"), autumn = Date.parse("2026-11-02T04:30:00Z");
+      console.log([
+        dayLabel("2026-03-08", spring), dayLabel("2026-03-07", spring),
+        dayLabel("2026-11-01", autumn), dayLabel("2026-10-31", autumn),
+      ].join());
+    `;
+    expect(evalWithEnv({ RW_TZ: "America/Havana" }, code)).toBe(
+      "yesterday,2026-03-07,today,yesterday",
+    );
+  });
+});
 
 describe("identify", () => {
   test("reads the proxy-injected email, case-insensitively", () => {
