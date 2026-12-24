@@ -339,6 +339,9 @@ function releaseFilter(filter: InboxFilter): { where: string; params: (string | 
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
+/** The triage worklist. Unqualified, so it fits the join and a plain count alike. */
+const UNTRIAGED = "triaged_at IS NULL AND backfilled = 0";
+
 const RELEASE_WITH_APP_SELECT = `
   SELECT r.*,
          a.name     AS app_name,
@@ -586,17 +589,28 @@ export class Store {
       .map(decodeReleaseWithApp);
   }
 
-  /** Releases awaiting triage. Backfilled history is never triaged. */
+  /**
+   * Releases awaiting triage, oldest first. Backfilled history is never triaged.
+   * There can be more than `limit`: `countUntriaged` is how a caller says so.
+   */
   untriagedReleases(limit = 200): ReleaseWithApp[] {
     return this.db
       .query<ReleaseWithAppRow, [number]>(
         `${RELEASE_WITH_APP_SELECT}
-         WHERE r.triaged_at IS NULL AND r.backfilled = 0
+         WHERE ${UNTRIAGED}
          ORDER BY r.id ASC
          LIMIT ?`,
       )
       .all(limit)
       .map(decodeReleaseWithApp);
+  }
+
+  /** Every release awaiting triage, whether or not a sweep has room for it. */
+  countUntriaged(): number {
+    return (
+      this.db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM releases WHERE ${UNTRIAGED}`).get()
+        ?.n ?? 0
+    );
   }
 
   saveTriage(id: number, t: TriageResult): void {

@@ -370,6 +370,26 @@ describe("triagePending", () => {
     store.close();
   });
 
+  test("says how many releases a sweep had no room for", async () => {
+    const store = storeWithPending(202);
+    const warn = spyOn(console, "warn");
+    try {
+      // One fails. It was tried and has its own line, so it is not among those left.
+      const provider = new ScriptedProvider((n) => (n === 1 ? new ProviderError("bad", 400) : OK));
+      expect(await triagePending(store, provider)).toEqual({ triaged: 199, failed: 1 });
+      expect(warn.mock.calls).toEqual([
+        ["[triage] a sweep takes 200 at most; 2 releases left for the next sweep"],
+      ]);
+
+      warn.mockClear();
+      expect(await triagePending(store, provider)).toEqual({ triaged: 3, failed: 0 });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      store.close();
+    }
+  });
+
   test("never triages backfilled history", async () => {
     const store = new Store(":memory:");
     const app = store.upsertApp({ name: "N", kind: "github", ref: "n/n" });
