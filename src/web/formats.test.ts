@@ -477,12 +477,24 @@ describe("GET /?format=json", () => {
   });
 
   test("?all=1 includes dismissed and backfilled, and says so in the filter", async () => {
-    const { store } = seeded();
+    const { store, majorId } = seeded();
+    store.markEmailed([majorId]);
     const body = await json(store, "/?all=1&format=json");
     expect(body["filter"]).toMatchObject({ all: true });
-    expect(releasesOf(body)).toHaveLength(4);
-    expect(releasesOf(body).some((r) => r["backfilled"] === true)).toBe(true);
-    expect(releasesOf(body).some((r) => r["dismissed_at"] !== null)).toBe(true);
+    // Major, dismissed, untriaged, history. Each state is told apart from the
+    // others: emailed is still in the inbox, history isn't though nobody dismissed it.
+    const states = releasesOf(body).map((r) => [
+      r["in_inbox"],
+      r["backfilled"],
+      r["dismissed_at"] !== null,
+      r["emailed_at"] !== null,
+    ]);
+    expect(states).toEqual([
+      [true, false, false, true],
+      [false, false, true, false],
+      [true, false, false, false],
+      [false, true, false, false],
+    ]);
   });
 
   test("reports the verdict and app filters it applied", async () => {
@@ -647,12 +659,12 @@ describe("GET /app/:id in json and md", () => {
     expect(text).toContain("published before this app was seeded");
   });
 
-  test("md says so when an app has nothing recorded", async () => {
+  test("md and the page say so when an app has nothing recorded", async () => {
     const store = new Store(":memory:");
     const app = store.upsertApp({ name: "Empty", kind: "rss", ref: "https://e.example/f" });
-    expect(await md(store, `/app/${app.id}?format=md`)).toContain(
-      "Nothing recorded for this app yet.",
-    );
+    const said = "Nothing recorded for this app yet.";
+    expect(await md(store, `/app/${app.id}?format=md`)).toContain(said);
+    expect(await (await handle(req(`/app/${app.id}`), { store })).text()).toContain(said);
   });
 
   test("md says so when ?hide=1 empties a non-empty app", async () => {

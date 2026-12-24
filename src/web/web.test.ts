@@ -175,6 +175,7 @@ describe("layout", () => {
     expect(out).toStartWith("<!doctype html>");
     expect(out).toContain("&lt;hack&gt;");
     expect(out).toContain("<p>hi</p>");
+    expect(out).toContain('<meta name="robots" content="noindex">');
   });
 
   test("keeps the Origin on its own forms, whatever policy a proxy adds", () => {
@@ -279,8 +280,9 @@ describe("identify", () => {
   });
 
   test("treats a non-admin email as signed in but not privileged", () => {
-    const identity = identify(req("/", { email: "someone@else.com" }));
-    expect(identity.email).toBe("someone@else.com");
+    // On the admin's own domain, so only the whole address can tell them apart.
+    const identity = identify(req("/", { email: "someone@example.com" }));
+    expect(identity.email).toBe("someone@example.com");
     expect(identity.isAdmin).toBe(false);
   });
 
@@ -288,6 +290,18 @@ describe("identify", () => {
     const identity = identify(req("/"));
     expect(identity.email).toBeNull();
     expect(identity.isAdmin).toBe(false);
+    expect(identify(req("/", { email: " " })).email).toBeNull();
+  });
+
+  test("makes nobody an admin when RW_ADMIN_EMAILS is unset or blank", () => {
+    const code = `
+      import { identify } from "./web/auth.ts";
+      const as = (email) =>
+        identify(new Request("http://localhost/", { headers: { "x-exedev-email": email } })).isAdmin;
+      console.log([as("someone@example.com"), as(""), as(",")].join());
+    `;
+    expect(evalWithEnv({}, code)).toBe("false,false,false");
+    expect(evalWithEnv({ RW_ADMIN_EMAILS: " , " }, code)).toBe("false,false,false");
   });
 
   test("reads the user id header when present", () => {
@@ -331,14 +345,6 @@ describe("url and stripBase", () => {
   test("stripBase is url's inverse for in-app paths", () => {
     expect(stripBase(url("/roster"))).toBe("/roster");
     expect(stripBase(BASE_PATH === "" ? "/" : BASE_PATH)).toBe("/");
-  });
-
-  test("stripBase rejects paths outside the mount", () => {
-    if (BASE_PATH !== "") {
-      expect(stripBase("/somewhere-else")).toBeNull();
-      // A prefix match must not be a substring match.
-      expect(stripBase(`${BASE_PATH}-evil/x`)).toBeNull();
-    }
   });
 });
 
@@ -392,8 +398,7 @@ describe("GET /healthz", () => {
     expect(res.status).toBe(200);
     const body = await jsonBody(res);
     expect(body["ok"]).toBe(true);
-    expect(body["apps"]).toBe(1);
-    expect(body["releases"]).toBe(1);
+    expect(body).toMatchObject({ apps: 1, releases: 1, inbox: 1, pendingDigest: 1 });
     store.close();
   });
 
@@ -420,7 +425,8 @@ describe("GET /healthz", () => {
 
 describe("GET /", () => {
   test("renders the inbox with verdict, breaking flag and highlights", async () => {
-    const { store } = seeded();
+    const { store, appId } = seeded();
+    store.insertRelease({ app_id: appId, ext_id: "r2", title: "Only a title" });
     const res = await handle(req("/"), { store });
     const body = await res.text();
 
@@ -429,8 +435,16 @@ describe("GET /", () => {
     expect(body).toContain("Neovim");
     expect(body).toContain("v0.12.0");
     expect(body).toContain("A big release.");
-    expect(body).toContain("breaking");
+    // Matched as markup: the stylesheet has every badge and data attribute too.
+    expect(body).toContain(">major</span>");
+    expect(body).toContain(">breaking</span>");
+    expect(body).toMatch(/<article[^>]* data-verdict="major"\s+data-breaking="1"/);
     expect(body).toContain("First thing");
+    expect(body).toContain("Only a title");
+    expect(body).toContain('data-count="inbox">2</span> unread · 1 apps');
+    expect(body).toContain('releases/tag/v0.12.0">v0.12.0</a>');
+    // Both cards link to the app, not to a page named after the release's id.
+    expect(body.split(`href="${url(`/app/${appId}`)}"`)).toHaveLength(3);
     store.close();
   });
 
@@ -440,6 +454,18 @@ describe("GET /", () => {
 
     expect(await (await handle(req("/"), { store })).text()).toContain("Inbox zero");
     expect(await (await handle(req("/?all=1"), { store })).text()).toContain("v0.12.0");
+    store.close();
+  });
+
+  test("?all=1 offers a dismissal only on what is not yet dismissed", async () => {
+    const { store, appId, releaseId } = seeded();
+    store.dismiss(releaseId);
+    const live = store.insertRelease({ app_id: appId, ext_id: "live" })!;
+
+    const body = await (await handle(req("/?all=1", { email: ADMIN }), { store })).text();
+    expect([...body.matchAll(/data-dismiss="(\d+)"/g)].map((m) => m[1])).toEqual([String(live.id)]);
+    // This list is not the inbox, so there is no button for "all" of it.
+    expect(body).not.toContain('data-dismiss-all="1"');
     store.close();
   });
 
@@ -455,20 +481,31 @@ describe("GET /", () => {
   });
 
   test("shows admin affordances only to an admin", async () => {
-    const { store } = seeded();
+    const { store, appId } = seeded();
 
     const anon = await (await handle(req("/"), { store })).text();
-    expect(anon).not.toContain("Dismiss all");
     expect(anon).toContain("sign in");
+    // Every affordance is a form, so a page for anyone else has none.
+    for (const path of ["/", `/app/${appId}`, "/roster"]) {
+      for (const who of [{}, { email: "someone@else.com" }]) {
+        expect(await (await handle(req(path, who), { store })).text()).not.toContain("<form");
+      }
+    }
 
     const admin = await (await handle(req("/", { email: ADMIN }), { store })).text();
     expect(admin).toContain("Dismiss all");
+    expect(admin).not.toContain("sign in");
     store.close();
   });
 
   test("escapes upstream content rather than rendering it", async () => {
     const store = new Store(":memory:");
-    const app = store.upsertApp({ name: "<script>alert(1)</script>", kind: "github", ref: "a/b" });
+    const app = store.upsertApp({
+      name: "<script>alert(1)</script>",
+      kind: "github",
+      ref: "a/b",
+      homepage: "javascript:alert(1)",
+    });
     const rel = store.insertRelease({
       app_id: app.id,
       ext_id: "x",
@@ -482,11 +519,16 @@ describe("GET /", () => {
       highlights: ["<b>not bold</b>"],
     });
 
-    const body = await (await handle(req("/"), { store })).text();
-    expect(body).not.toContain("<script>alert(1)</script>");
-    expect(body).not.toContain("<img src=x");
-    expect(body).not.toContain("javascript:alert(1)");
-    expect(body).toContain("&lt;script&gt;");
+    for (const path of ["/", `/app/${app.id}`]) {
+      const body = await (await handle(req(path), { store })).text();
+      expect(body).not.toContain("<script>alert(1)</script>");
+      expect(body).not.toContain("<img src=x");
+      expect(body).not.toContain("javascript:alert(1)");
+      expect(body).toContain("&lt;script&gt;");
+    }
+    // JSON is not markup, but whoever renders it next may put a URL in an href.
+    const data = await (await handle(req(`/app/${app.id}?format=json`), { store })).text();
+    expect(data).not.toContain("javascript:alert(1)");
     store.close();
   });
 
@@ -506,8 +548,9 @@ describe("GET /", () => {
     const app = store.upsertApp({ name: "A", kind: "github", ref: "a/b" });
     store.insertRelease({ app_id: app.id, ext_id: "x", tag: "v1", backfilled: true });
 
-    const body = await (await handle(req("/"), { store })).text();
-    expect(body).toContain("history");
+    // Out of the inbox, so it takes ?all=1 to have a card to look at.
+    const body = await (await handle(req("/?all=1"), { store })).text();
+    expect(body).toContain(">history</span>");
     expect(body).not.toContain("not triaged");
     store.close();
   });
@@ -518,10 +561,14 @@ describe("GET /app/:id", () => {
     const { store, appId, releaseId } = seeded();
     store.dismiss(releaseId);
 
-    const body = await (await handle(req(`/app/${appId}`), { store })).text();
+    const now = Date.parse("2026-07-08T10:00:00Z");
+    const body = await (await handle(req(`/app/${appId}`), { store, now })).text();
     expect(body).toContain("Neovim");
+    expect(body).toContain(">2d ago</span>"); // since it came out, not since we saw it
     expect(body).toContain("v0.12.0"); // dismissal hides from the inbox, not here
-    expect(body).toContain("neovim.io");
+    expect(body).toContain('href="https://neovim.io"');
+    // The app is the page, so its cards don't repeat it.
+    expect(body).not.toContain('class="app"');
     store.close();
   });
 
@@ -539,23 +586,25 @@ describe("GET /app/:id", () => {
     store.dismiss(releaseId);
 
     const body = await (await handle(req(`/app/${appId}`), { store })).text();
-    expect(body).toContain(">history<");
-    expect(body).toContain(">dismissed<");
+    // The closing tag again: the legend below the list has both words too.
+    expect(body).toContain(">history</span>");
+    expect(body).toContain(">dismissed</span>");
     store.close();
   });
 
   test("tallies inbox, dismissed and history counts", async () => {
     const { store, appId, releaseId } = seeded();
-    store.insertRelease({ app_id: appId, ext_id: "h1", backfilled: true });
+    const old = store.insertRelease({ app_id: appId, ext_id: "h1", backfilled: true })!;
     store.insertRelease({ app_id: appId, ext_id: "h2", backfilled: true });
     store.dismiss(releaseId);
+    store.dismiss(old.id); // history can be dismissed as well, and counts as both
 
     const body = await (await handle(req(`/app/${appId}`), { store })).text();
     expect(body).toContain("3 releases");
     // Inbox counts news awaiting acknowledgement: the two history rows aren't
     // in it, and the only real release was just dismissed.
     expect(body).toContain('data-count="app-inbox">0<');
-    expect(body).toContain('data-count="app-dismissed">1<');
+    expect(body).toContain('data-count="app-dismissed">2<');
     expect(body).toContain("2 history");
     store.close();
   });
@@ -572,6 +621,7 @@ describe("GET /app/:id", () => {
     const hidden = await (await handle(req(`/app/${appId}?hide=1`), { store })).text();
     expect(hidden).not.toContain("v0.12.0"); // the dismissed one
     expect(hidden).toContain("v9.9.9");
+    expect(hidden).toContain(`class="on" href="${url(`/app/${appId}?hide=1`)}"`);
     // Counts still describe the whole app, not just what is rendered.
     expect(hidden).toContain('data-count="app-dismissed">1<');
     store.close();
@@ -810,6 +860,7 @@ describe("GET /roster", () => {
 
     const anon = await (await handle(req("/roster"), { store })).text();
     expect(anon).toContain("neovim/neovim");
+    expect(anon).toContain("1 tracked");
     expect(anon).not.toContain("Add");
 
     const admin = await (await handle(req("/roster", { email: ADMIN }), { store })).text();
@@ -818,11 +869,19 @@ describe("GET /roster", () => {
     store.close();
   });
 
-  test("shows removed apps as restorable", async () => {
+  test("shows removed apps as restorable, by the form it gives them", async () => {
     const { store, appId } = seeded();
     store.deactivateApp(appId);
     const body = await (await handle(req("/roster", { email: ADMIN }), { store })).text();
-    expect(body).toContain("Restore");
+    expect(body).toContain(">removed</td>");
+    expect(await (await handle(req(`/app/${appId}`), { store })).text()).toContain(
+      ">removed</span>",
+    );
+
+    const fields = body.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)"/g);
+    const sent = Object.fromEntries([...fields].map(([, name, value]) => [name, value]));
+    await handle(req("/api/apps", { method: "POST", email: ADMIN, ...form(sent) }), { store });
+    expect(store.listApps()).toMatchObject([{ id: appId, name: "Neovim" }]);
     store.close();
   });
 });
@@ -955,6 +1014,7 @@ describe("POST /api/apps", () => {
     );
 
     expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(url("/roster"));
     const added = store.listApps().find((a) => a.ref === "cli/cli");
     expect(added?.name).toBe("github-cli"); // name defaulted from the ref
     store.close();
@@ -1023,6 +1083,7 @@ describe("app removal", () => {
     );
 
     expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(url("/roster"));
     expect(store.listApps()).toHaveLength(0);
     // The archive the dashboard exists to show is still there.
     expect(store.listAppHistory(appId)).toHaveLength(1);

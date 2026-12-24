@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getStore, SCHEMA_VERSION, Store } from "./db.js";
@@ -52,6 +52,29 @@ describe("migrations", () => {
   });
 });
 
+function pragma(s: Store, name: string): unknown {
+  return s.db.query(`PRAGMA ${name}`).values()[0]?.[0];
+}
+
+describe("a store on disk", () => {
+  test("lets the dashboard and the CLI read while a poll writes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "relwatch-db-test-"));
+    try {
+      const service = new Store(join(dir, "new", "r.db")); // and its directory
+      const cli = new Store(join(dir, "new", "r.db"), { readonly: true });
+
+      expect(pragma(service, "journal_mode")).toBe("wal");
+      // Zero would make either one fail the moment it met the other's lock.
+      expect(pragma(service, "busy_timeout")).toBe(5000);
+      expect(pragma(cli, "busy_timeout")).toBe(5000);
+      cli.close();
+      service.close();
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+});
+
 describe("getStore", () => {
   test("returns the same instance on repeated calls", () => {
     // The service opens one connection for its whole life; a second would take
@@ -63,7 +86,8 @@ describe("getStore", () => {
 describe("apps", () => {
   test("upsert is keyed on kind+ref, and re-adding revives a removed app", () => {
     const s = freshStore();
-    const a = s.upsertApp({ name: "Repo", kind: "github", ref: "owner/repo" });
+    const homepage = "https://repo.example";
+    const a = s.upsertApp({ name: "Repo", kind: "github", ref: "owner/repo", homepage });
     expect(s.listApps()).toHaveLength(1);
 
     s.deactivateApp(a.id);
@@ -74,6 +98,7 @@ describe("apps", () => {
     expect(again.id).toBe(a.id); // same row, so history survives removal
     expect(again.active).toBe(true);
     expect(again.name).toBe("Repo Renamed");
+    expect(again.homepage).toBe(homepage); // the dashboard's form has no field for it
     s.close();
   });
 
@@ -178,6 +203,10 @@ describe("triage", () => {
     expect(s.getRelease(rel.id)!.triage_error).toBe("model returned prose");
     // triaged_at stays NULL, so a later sweep retries it rather than dropping it.
     expect(s.untriagedReleases().map((r) => r.id)).toEqual([rel.id]);
+
+    // A gateway can answer with a whole page of HTML.
+    s.saveTriageError(rel.id, "x".repeat(10_000));
+    expect(s.getRelease(rel.id)!.triage_error).toHaveLength(500);
     s.close();
   });
 
@@ -187,7 +216,7 @@ describe("triage", () => {
     const rel = s.insertRelease({ app_id: app.id, ext_id: "r" })!;
     s.saveTriageError(rel.id, "boom");
     s.saveTriage(rel.id, { verdict: "maintenance", summary: "s", breaking: false, highlights: [] });
-    expect(s.getRelease(rel.id)!.triage_error).toBeNull();
+    expect(s.getRelease(rel.id)).toMatchObject({ triage_error: null, breaking: false });
     expect(s.untriagedReleases()).toHaveLength(0);
     s.close();
   });
@@ -319,10 +348,13 @@ describe("listReleases", () => {
     const app = seedApp(s);
     s.insertRelease({ app_id: app.id, ext_id: "old", published_at: "2026-01-01T00:00:00.000Z" });
     s.insertRelease({ app_id: app.id, ext_id: "new", published_at: "2026-07-01T00:00:00.000Z" });
+    s.insertRelease({ app_id: app.id, ext_id: "tied", published_at: "2026-07-01T00:00:00.000Z" });
     // No published_at at all: must still appear, ordered by when we fetched it.
     s.insertRelease({ app_id: app.id, ext_id: "undated" });
 
-    expect(s.listReleases().map((r) => r.ext_id)).toEqual(["undated", "new", "old"]);
+    const newestFirst = ["undated", "tied", "new", "old"];
+    expect(s.listReleases().map((r) => r.ext_id)).toEqual(newestFirst);
+    expect(s.digestSet().map((r) => r.ext_id)).toEqual(newestFirst);
     s.close();
   });
 
@@ -403,8 +435,10 @@ describe("counts and watchdog", () => {
     const emailed = s.insertRelease({ app_id: app.id, ext_id: "e" })!;
     s.insertRelease({ app_id: app.id, ext_id: "f" });
     s.markEmailed([emailed.id]);
+    s.dismiss(s.insertRelease({ app_id: app.id, ext_id: "dismissed" })!.id);
+    s.insertRelease({ app_id: app.id, ext_id: "history", backfilled: true });
 
-    expect(s.counts()).toEqual({ apps: 1, releases: 2, inbox: 2, pendingDigest: 1 });
+    expect(s.counts()).toEqual({ apps: 1, releases: 4, inbox: 2, pendingDigest: 1 });
     s.close();
   });
 
@@ -413,7 +447,9 @@ describe("counts and watchdog", () => {
     expect(s.lastFetchedAt()).toBeNull();
     const app = seedApp(s);
     s.insertRelease({ app_id: app.id, ext_id: "a" });
-    expect(s.lastFetchedAt()).not.toBeNull();
+    const latest = s.insertRelease({ app_id: app.id, ext_id: "b" })!;
+    s.db.run("UPDATE releases SET fetched_at = '2020-01-01T00:00:00.000Z' WHERE ext_id = 'a'");
+    expect(s.lastFetchedAt()).toBe(latest.fetched_at);
     s.close();
   });
 

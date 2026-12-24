@@ -98,11 +98,15 @@ interface ScriptedPage {
   /** Dismiss one release through its own form. */
   dismiss: (id: number) => Promise<void>;
   dismissAll: () => Promise<void>;
+  /** Dismiss one release; whether the script gave up and submitted the form itself. */
+  fallsBack: (id: number) => Promise<boolean>;
   /** The dismiss-all button's number, or null once the script has removed it. */
   button: () => string | null;
   /** The releases whose cards are on screen, and those shown as dismissed. */
   cards: () => string[];
   dismissed: () => string[];
+  /** How often the script has reloaded the page. */
+  reloads: () => number;
   /** The text of a `data-count` element. */
   count: (name: string) => string | undefined;
 }
@@ -112,7 +116,7 @@ interface ScriptedPage {
  * Cards are found by running the script's own selectors over the page's HTML,
  * so a selector and the markup it relies on are tested against each other.
  */
-async function openPage(store: Store, path: string): Promise<ScriptedPage> {
+async function openPage(store: Store, path: string, sentAs = ADMIN): Promise<ScriptedPage> {
   const { text, forms, count } = await loadPage(store, path);
   const script = /<script>([\s\S]*?)<\/script>/.exec(text)?.[1] ?? "";
 
@@ -194,12 +198,13 @@ async function openPage(store: Store, path: string): Promise<ScriptedPage> {
     init: { headers: Record<string, string>; body?: URLSearchParams },
   ): Promise<Response> =>
     init.body
-      ? post(store, action, init.body.toString(), { ...FORM, ...init.headers })
-      : post(store, action, undefined, init.headers);
+      ? post(store, action, init.body.toString(), { ...FORM, ...init.headers, ...sentAs })
+      : post(store, action, undefined, { ...init.headers, ...sentAs });
+  let reloads = 0;
   const window = {
     fetch: fetchPage,
     setTimeout: (fn: () => void) => fn(),
-    location: { reload: () => {} },
+    location: { reload: () => void reloads++ },
   };
   // oxlint-disable-next-line no-implied-eval -- our own script, from our own page
   new Function("document", "window", "HTMLFormElement", "FormData", "fetch", script)(
@@ -210,24 +215,27 @@ async function openPage(store: Store, path: string): Promise<ScriptedPage> {
     fetchPage,
   );
 
-  const submit = async (what: string, target: FakeForm | undefined): Promise<void> => {
+  const fallsBack = async (what: string, target: FakeForm | undefined): Promise<boolean> => {
     if (!target) throw new Error(`no form for ${what} on ${path}`);
     onSubmit?.({ target, preventDefault: () => {} });
     await Bun.sleep(5);
-    // The script's fallback for a failed fetch; here it would hide the failure.
-    expect(target.submitted).toBe(false);
+    return target.submitted;
   };
+  const submit = async (what: string, target: FakeForm | undefined): Promise<void> => {
+    // The fallback would hide a failure from a test that isn't about it.
+    expect(await fallsBack(what, target)).toBe(false);
+  };
+  const single = (id: number): FakeForm | undefined =>
+    fakes.find((f) => f.dataset["dismiss"] === String(id));
   return {
-    dismiss: (id) =>
-      submit(
-        `release ${id}`,
-        fakes.find((f) => f.dataset["dismiss"] === String(id)),
-      ),
+    dismiss: (id) => submit(`release ${id}`, single(id)),
+    fallsBack: (id) => fallsBack(`release ${id}`, single(id)),
     dismissAll: () => submit("dismiss-all", bulk ?? undefined),
     button: () => (bulk ? button.textContent : null),
     cards: () => [...cards.keys()],
     dismissed: () =>
       [...cards].filter(([, c]) => c.classList.contains("dismissed")).map(([id]) => id),
+    reloads: () => reloads,
     count: (name) => counts.get(name)?.textContent,
   };
 }
@@ -332,11 +340,13 @@ describe("a dismiss-all scope that can't be read", () => {
     store.close();
   });
 
-  test("the app route refuses an unknown field as well", async () => {
+  test("the app route takes a verdict, and refuses an unknown field as well", async () => {
     const { store, b } = fourReleases();
     const res = await post(store, url(`/api/apps/${b}/dismiss-all`), "verdcit=major", FORM);
     expect(res.status).toBe(400);
     expect(inboxIds(store)).toHaveLength(4);
+    await post(store, url(`/api/apps/${b}/dismiss-all`), "verdict=major", FORM);
+    expect(inboxIds(store)).toEqual(["a1", "b1", "b3"]);
     store.close();
   });
 
@@ -418,8 +428,20 @@ describe("what the script marks on Dismiss all", () => {
     const page = await openPage(store, "/");
     await page.dismissAll();
     expect(page.cards()).toEqual([]);
+    // For the server's "Inbox zero": without it the page is just blank.
+    expect(page.reloads()).toBe(1);
     store.close();
   });
+});
+
+test("a refused dismissal goes to the plain form, and the card stays", async () => {
+  // The session ran out after the page was loaded. Submitting the form is what
+  // takes the browser to the login; doing nothing looks like a dead button.
+  const { store } = fourReleases();
+  const page = await openPage(store, "/", { "x-exedev-email": "someone@else.com" });
+  expect(await page.fallsBack(idOf(store, "a1"))).toBe(true);
+  expect(page.cards()).toHaveLength(4);
+  store.close();
 });
 
 test("the cap notice counts the cards still listed as they are dismissed", async () => {

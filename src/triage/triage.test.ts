@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { type FinishReason, JSONParseError, NoObjectGeneratedError } from "ai";
-import { type Backend, LLM_CONCURRENCY, RETRY_ATTEMPTS, RETRY_BASE_DELAY_MS } from "../config.js";
+import {
+  type Backend,
+  LLM_CONCURRENCY,
+  LLM_TIMEOUT_MS,
+  RETRY_ATTEMPTS,
+  RETRY_BASE_DELAY_MS,
+} from "../config.js";
 import { Store } from "../db.js";
+import { evalWithEnv } from "../test-eval.js";
 import { AiSdkProvider, asProviderError, isRepairable } from "./aisdk.js";
 import { callWithRetry, ProviderError, toInput, triagePending, type Provider } from "./index.js";
 import { buildPrompt, buildRepairPrompt, TriageSchema, type ReleaseInput, type Triage } from "./schema.js";
@@ -282,7 +289,13 @@ describe("callWithRetry", () => {
         return Promise.resolve(OK);
       },
     };
-    await callWithRetry(provider, INPUT);
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      await callWithRetry(provider, INPUT);
+      expect(timeout.mock.calls).toEqual([[LLM_TIMEOUT_MS]]);
+    } finally {
+      timeout.mockRestore();
+    }
     expect(seen).not.toBeNull();
     expect(seen!.aborted).toBe(false);
   });
@@ -361,7 +374,8 @@ describe("triagePending", () => {
     const store = storeWithPending(5);
     const summary = await triagePending(store, new ScriptedProvider(() => OK), { limit: 2 });
     expect(summary.triaged).toBe(2);
-    expect(store.untriagedReleases()).toHaveLength(3);
+    // Oldest first, so a backlog longer than the limit is worked through.
+    expect(store.untriagedReleases().map((r) => r.id)).toEqual([3, 4, 5]);
     store.close();
   });
 
@@ -828,6 +842,19 @@ describe("AiSdkProvider — over HTTP", () => {
       // oxlint-disable-next-line no-await-in-loop -- each case replaces the global fetch
       expect(await delaysFor({ "retry-after": value })).toEqual([7, 14]);
     }
+  });
+
+  test("anthropic: sends the key it is configured with", () => {
+    const code = `
+      import { AiSdkProvider } from "./triage/aisdk.ts";
+      globalThis.fetch = async (_url, init) => {
+        console.log(new Headers(init.headers).get("x-api-key"));
+        return new Response("{}", { status: 400 });
+      };
+      const input = { app: "a", tag: "v1", title: null, notes: null, url: null };
+      await new AiSdkProvider("anthropic").triage(input, AbortSignal.timeout(1_000)).catch(() => {});
+    `;
+    expect(evalWithEnv({ RW_ANTHROPIC_API_KEY: "test-key" }, code)).toBe("test-key");
   });
 
   test("rejects with the gateway's status instead of never settling", async () => {

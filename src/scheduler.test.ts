@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { Cron } from "croner";
 import { DIGEST_CRON, POLL_CRON, TZ } from "./config.js";
 import { Store } from "./db.js";
@@ -6,6 +6,7 @@ import { guard, pollAndTriage, safeCron, startScheduler, type SchedulerDeps } fr
 import type { SourceRegistry } from "./poll.js";
 import type { FetchOptions, FetchResult, Source } from "./source/index.js";
 import { ProviderError, type Provider } from "./triage/index.js";
+import { evalWithEnv } from "./test-eval.js";
 import type { ReleaseInput, Triage } from "./triage/schema.js";
 import { AiSdkProvider } from "./triage/aisdk.js";
 import { StubProvider } from "./triage/stub.js";
@@ -150,6 +151,30 @@ describe("pollAndTriage", () => {
     expect(d.store.counts().releases).toBe(0);
     d.store.close();
   });
+
+  test("a store failure part-way leaves the app as if it had not been polled", async () => {
+    const store = new Store(":memory:");
+    const app = store.upsertApp({ name: "N", kind: "github", ref: "n/n" });
+    const result = await sourcesReturning(["r1", "r2"]).github.fetch("n/n", { limit: 10 });
+    const github = new FakeSource("github", () => ({ ...result, etag: 'W/"new"' }));
+    const insert = store.insertRelease.bind(store);
+    const broken = spyOn(store, "insertRelease").mockImplementation((release) => {
+      if (release.ext_id === "r2") throw new Error("disk full");
+      return insert(release);
+    });
+    const d = deps({ store, sources: { github, rss: github } });
+
+    // An ETag saved now would claim r2 is held, and a watermark would turn it
+    // into news when it does land.
+    await pollAndTriage(d);
+    expect(store.getApp(app.id)).toMatchObject({ etag: null, seeded_at: null });
+
+    broken.mockRestore();
+    await pollAndTriage(d);
+    expect(store.getApp(app.id)?.etag).toBe('W/"new"');
+    expect(store.counts()).toMatchObject({ releases: 2, inbox: 0 });
+    store.close();
+  });
 });
 
 describe("startScheduler", () => {
@@ -242,14 +267,17 @@ describe("safeCron", () => {
     expect(safeCron("99 99 99 99 99", "0 8 * * *", "RW_DIGEST_CRON")).toBe("0 8 * * *");
   });
 
-  test("a service with a broken pattern still schedules on the fallback", () => {
-    const d = deps();
-    const scheduler = startScheduler(d);
-    // Whatever the env holds, both jobs must end up with a real next run —
-    // no dashboard is worse than a wrong schedule.
-    for (const job of scheduler.jobs) expect(job.nextRun()).not.toBeNull();
-    scheduler.stop();
-    d.store.close();
+  test("a service with broken patterns still schedules on the fallbacks", () => {
+    // No dashboard is worse than a wrong schedule.
+    const code = `
+      import { Store } from "./db.ts";
+      import { startScheduler } from "./scheduler.ts";
+      const scheduler = startScheduler({ store: new Store(":memory:") });
+      console.log(scheduler.jobs.map((job) => job.getPattern()).join());
+      scheduler.stop();
+    `;
+    const logged = evalWithEnv({ RW_POLL_CRON: "0", RW_DIGEST_CRON: "0" }, code).split("\n");
+    expect(logged.at(-1)).toBe("0 */6 * * *,0 8 * * *");
   });
 });
 
@@ -271,37 +299,57 @@ describe("scheduled jobs, triggered manually", () => {
     await pollAndTriage(d);
     expect(d.store.digestSet()).toHaveLength(1);
 
+    d.store.markPolled("2020-01-01T00:00:00.000Z");
     const calls = stubFetch(202);
     const scheduler = startScheduler({ ...d, digest: { key: "k", base: "https://notify.test" } });
 
     await scheduler.jobs[1]!.trigger();
 
-    expect(calls.length).toBeGreaterThanOrEqual(1);
+    // The digest, then the alert.
+    expect(calls).toHaveLength(2);
     expect(d.store.digestSet()).toHaveLength(0);
     scheduler.stop();
     d.store.close();
   });
 
   test("a failing job is swallowed rather than escaping the cron callback", async () => {
-    const d = deps({
-      sources: {
-        github: new FakeSource("github", () => {
-          throw new Error("total failure");
-        }),
-        rss: new FakeSource("rss", () => {
-          throw new Error("total failure");
-        }),
-      },
-    });
+    const d = deps();
     const scheduler = startScheduler(d);
-
-    // poll() already isolates per-app failures, so this asserts the outer
-    // guard too: triggering must resolve, never reject.
-    await scheduler.jobs[0]!.trigger();
-
-    expect(d.store.counts().releases).toBe(0);
-    scheduler.stop();
+    // poll() isolates per-app failures, so it takes a broken store to reach the
+    // guard: triggering must resolve, never reject.
     d.store.close();
+    const error = spyOn(console, "error");
+    try {
+      for (const job of scheduler.jobs) await job.trigger();
+      const failed = error.mock.calls.map(([line]) => line);
+      expect(failed).toEqual(["[job] poll failed:", "[job] digest failed:"]);
+    } finally {
+      error.mockRestore();
+      scheduler.stop();
+    }
+  });
+
+  test("a poll that outruns its slot is not started again over itself", async () => {
+    let fetches = 0;
+    const hung: Source = {
+      kind: "github",
+      fetch: () => {
+        fetches++;
+        return new Promise<FetchResult>(() => undefined);
+      },
+    };
+    // By the clock, because a manual trigger ignores croner's `protect`.
+    jest.useFakeTimers({ now: new Date("2026-07-26T01:00:00Z") });
+    const d = deps({ sources: { github: hung, rss: hung } });
+    const scheduler = startScheduler(d);
+    try {
+      jest.advanceTimersByTime(13 * 60 * 60 * 1000);
+      expect(fetches).toBe(1);
+    } finally {
+      scheduler.stop();
+      jest.useRealTimers();
+      d.store.close();
+    }
   });
 });
 
