@@ -366,6 +366,67 @@ describe("poll — the seed watermark", () => {
   });
 });
 
+/** Has the store refuse one release, as it would on a full disk. */
+function refuse(store: Store, ext_id: string): void {
+  const insert = store.insertRelease.bind(store);
+  spyOn(store, "insertRelease").mockImplementation((rel) => {
+    if (rel.ext_id === ext_id) throw new Error("disk full");
+    return insert(rel);
+  });
+}
+
+describe("poll — an app that fails part-way through its releases", () => {
+  test("still counts what landed before it failed", async () => {
+    // Those rows are stored, and no later poll will find them new. Left out
+    // here, they would be in no cycle's log line.
+    const { store, app } = storeWithApp();
+    store.insertRelease({ app_id: app.id, ext_id: "known" });
+    refuse(store, "refused");
+    const gh = new FakeSource("github", () =>
+      ok([
+        { ext_id: "known" },
+        { ext_id: "news" },
+        { ext_id: "old", published_at: "2019-01-01T00:00:00.000Z" },
+        { ext_id: "undated", published_at: null },
+        { ext_id: "refused" },
+      ]),
+    );
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      // A backfill, because only then is an undated release filed as history
+      // beside one that is already stored.
+      const summary = await poll(store, registry(gh), { backfill: true });
+      expect(summary.failed).toEqual([{ app: "github:o/r", error: "disk full" }]);
+      expect(summary.newReleases.map((r) => r.ext_id)).toEqual(["news"]);
+      expect(log.mock.calls.map(([line]) => String(line))).toEqual([
+        "[poll] 1 apps: 1 new, 2 history, 1 seen, 0 unchanged, 1 failed, 1 undated filed as history (backfill)",
+      ]);
+      expect(summary.inserted).toBe(3);
+    } finally {
+      log.mockRestore();
+    }
+    store.close();
+  });
+
+  test("is left as it was, so that the next poll asks for all of it again", async () => {
+    const { store, app } = storeWithApp("o/r", { seeded: false });
+    refuse(store, "refused");
+    const gh = new FakeSource("github", () => ok([{ ext_id: "landed" }, { ext_id: "refused" }], 'W/"e"'));
+
+    await poll(store, registry(gh));
+
+    expect(store.counts().releases).toBe(1);
+    // With an ETag the next poll would be told that nothing had changed. With a
+    // watermark it would take any undated releases still to come for news.
+    expect(store.getApp(app.id)).toMatchObject({ etag: null, seeded_at: null });
+    // Nor does it vouch for the cycle: a poller that cannot store what it
+    // fetched must not look alive to the watchdog.
+    expect(store.lastPolledAt()).toBeNull();
+    store.close();
+  });
+});
+
 describe("poll — rate limiting", () => {
   test("skips the kind's remaining apps instead of burning a request on each", async () => {
     const store = new Store(":memory:");
@@ -811,6 +872,14 @@ describe("poll — backfill", () => {
 
     // What the routine poll called news is still news.
     expect(store.digestSet().map((r) => r.ext_id).toSorted()).toEqual(["dated", "seen"]);
+    store.close();
+  });
+
+  test("a backfill that seeds an app stores the ETag", async () => {
+    // What lies beyond its depth is history, so there is nothing to go back for.
+    const { store, app } = storeWithApp("o/r", { seeded: false });
+    await poll(store, registry(new FakeSource("github", () => ok([{ ext_id: "1" }], 'W/"e"'))), { backfill: true });
+    expect(store.getApp(app.id)!.etag).toBe('W/"e"');
     store.close();
   });
 
