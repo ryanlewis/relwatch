@@ -4,6 +4,7 @@
 // needs no client JavaScript and no build step. That includes app removal:
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
 import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
+import { repoName } from "../ref.js";
 import { deriveAppName } from "../source/index.js";
 import { identify, refuseCrossSite, requireAdmin, returnPath, stripBase, url } from "./auth.js";
 import {
@@ -282,8 +283,22 @@ function roster(req: Request, ctx: RouteContext, requestUrl: URL): Response {
   });
 }
 
+function notAdded(reason: string): Response {
+  return new Response(`not added: ${reason}\n`, { status: 400 });
+}
+
+/** The ref to store for a new app, or null when the poller could never use it. */
+function cleanRef(kind: AppKind, ref: string): string | null {
+  if (kind === "github") return repoName(ref);
+  return URL.canParse(ref) && /^https?:$/.test(new URL(ref).protocol) ? ref : null;
+}
+
 async function addApp(req: Request, store: Store): Promise<Response> {
-  const form = await readForm(req);
+  // Whatever the parsers throw on is the caller's body, not a fault of ours.
+  const form = await readForm(req).catch(() => null);
+  if (!form) {
+    return notAdded("the body must be a form or valid JSON, with the content-type to match");
+  }
   const kind = form.get("kind");
   const ref = form.get("ref")?.trim();
 
@@ -291,9 +306,22 @@ async function addApp(req: Request, store: Store): Promise<Response> {
     return new Response("kind must be github or rss, and ref is required\n", { status: 400 });
   }
 
-  const name = form.get("name")?.trim() || defaultName(kind, ref);
-  const app = store.upsertApp({ name, kind, ref });
-  console.log(`[web] roster: added ${kind}:${ref} as #${app.id}`);
+  // Looked for before the ref is checked: Restore has to work on a row that was
+  // stored before there was a check, whatever its ref.
+  const existing = store.findApp(kind, ref);
+  const stored = existing?.ref ?? cleanRef(kind, ref);
+  if (stored === null) {
+    return notAdded(
+      kind === "github"
+        ? "a GitHub ref must be owner/repo, or the repository's github.com URL"
+        : "a feed ref must be a URL starting http:// or https://",
+    );
+  }
+
+  // Without a name, an app already there keeps the one it was given.
+  const name = form.get("name")?.trim() || existing?.name || defaultName(kind, stored);
+  const app = store.upsertApp({ name, kind, ref: stored });
+  console.log(`[web] roster: added ${kind}:${app.ref} as #${app.id}`);
 
   // A JSON caller gets the row back; a browser gets sent to the roster page.
   if (req.headers.get("accept")?.includes("application/json")) {

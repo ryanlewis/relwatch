@@ -100,7 +100,7 @@ bun install
 RW_BACKEND=stub RW_DB=./relwatch.db bun run start
 ```
 
-Then add something to watch, and poll it:
+Then add something to watch. It is polled at the next `RW_POLL_CRON` time:
 
 ```sh
 curl -X POST localhost:8000/api/apps \
@@ -200,8 +200,13 @@ inline script is an enhancement layered over forms that work without it.
 | `POST /api/releases/:id/dismiss` | admin | |
 | `POST /api/releases/dismiss-all` | admin | Everything currently in the inbox, or the part matching optional `verdict` and `app` fields. An unrecognised field or value is a `400` and dismisses nothing |
 | `POST /api/apps/:id/dismiss-all` | admin | Scoped to one app; takes `verdict` too |
-| `POST /api/apps` | admin | `{kind, ref, name?}` |
+| `POST /api/apps` | admin | `{kind, ref, name?}`, as JSON or a form. `kind` is `github`, with `ref` as `owner/repo` or a github.com URL, or `rss`, with an http(s) URL. Anything else is a `400` |
 | `DELETE /api/apps/:id` | admin | Soft delete; `POST /api/apps/:id/delete` for forms |
+
+Adding an app that is already on the roster, or was removed from it, brings back
+the same one with its history. For GitHub that is the same repo in any case or
+form of URL; a feed URL has to match exactly. Its name changes only if you send
+one.
 
 `HEAD` answers as `GET` does on the four `GET` routes, without a body.
 
