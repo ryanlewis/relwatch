@@ -308,7 +308,9 @@ Three rules govern sending:
 - **Truncation is stated, never silent.** Over `RW_MAX_HTML_BYTES` the renderer
   drops from the end — maintenance before anything major — says how many went,
   in both parts, and marks only the included ids as emailed, so the remainder
-  rolls into the next send.
+  rolls into the next send. A single release too big for its share is shortened
+  and labelled as such, so it cannot hold up the rest. The plain-text summary
+  has its own cap, and counts any major releases it had no room to list.
 
 A failed digest, and a poller that has not completed a cycle for 24 hours, both
 raise an alert narrowed to a `ntfy` channel at high priority. Narrowing matters:

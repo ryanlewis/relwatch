@@ -110,6 +110,11 @@ describe("prompts", () => {
     const repair = buildRepairPrompt(INPUT, "x".repeat(10_000), "nope");
     expect(repair.length).toBeLessThan(5_000);
   });
+
+  test("the repair prompt does not cut an emoji in half", () => {
+    const repair = buildRepairPrompt(INPUT, `x${"🎉".repeat(2_000)}`, "nope");
+    expect(() => encodeURIComponent(repair)).not.toThrow();
+  });
 });
 
 describe("ProviderError", () => {

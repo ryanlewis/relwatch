@@ -10,6 +10,7 @@
 // avoid, so a dropped release is always visible in the email itself.
 import { DASHBOARD_URL, MAX_HTML_BYTES } from "../config.js";
 import type { ReleaseWithApp, Verdict } from "../db.js";
+import { byteLength, clampBytes } from "../text.js";
 import { h, safeUrl } from "../web/html.js";
 
 /** Rendered in this order; "untriaged" is a real group, never a silent drop. */
@@ -44,26 +45,70 @@ function group(releases: readonly ReleaseWithApp[]): Grouped {
 }
 
 const MESSAGE_MAX_BYTES = 4_096;
-const utf8 = new TextEncoder();
+/** Per field in the text part, so one long summary can't use up the 4 KiB. */
+const MESSAGE_FIELD_BYTES = 500;
 
-function byteLength(s: string): number {
-  return utf8.encode(s).length;
+/**
+ * The most one release may take of the HTML part. An ordinary card is under
+ * 2 KiB. A feed can hand over a title of any length, and without a limit of its
+ * own that release takes the space of everything behind it, or fits in no
+ * digest at all and blocks every one from then on.
+ */
+const CARD_MAX_BYTES = 8_192;
+
+/** Field limits to try, in order, on a release that is over the limit. */
+const SHORTENED_FIELD_BYTES = [2_000, 500, 100, 40] as const;
+
+type Card = ReleaseWithApp & { shortened?: true };
+
+/** Cut a field to a byte budget, visibly. */
+function shortenText(s: string, max: number): string {
+  return byteLength(s) <= max ? s : `${clampBytes(s, max - byteLength("…"))}…`;
+}
+
+function shorten(r: ReleaseWithApp, max: number): Card {
+  return {
+    ...r,
+    app_name: shortenText(r.app_name, max),
+    tag: r.tag === null ? null : shortenText(r.tag, max),
+    title: r.title === null ? null : shortenText(r.title, max),
+    summary: r.summary === null ? null : shortenText(r.summary, max),
+    highlights: r.highlights.slice(0, 3).map((item) => shortenText(item, max)),
+    // Half a URL is a link to somewhere else, so it goes whole or not at all.
+    url: r.url !== null && byteLength(r.url) <= max ? r.url : null,
+    shortened: true,
+  };
+}
+
+/** The release as it is if it fits, otherwise the least shortened form that does. */
+function toCard(r: ReleaseWithApp, fits: (card: Card) => boolean): Card {
+  if (fits(r)) return r;
+  let card: Card = r;
+  for (const max of SHORTENED_FIELD_BYTES) {
+    card = shorten(r, max);
+    if (fits(card)) break;
+  }
+  return card;
 }
 
 /**
- * Truncate to a byte budget without splitting a multi-byte character.
- * Hubbub's caps are byte caps, and release titles routinely carry emoji.
+ * How many leading items can be rendered within a byte budget, out of `total`.
+ *
+ * All of them is tried first because it is the one case with no truncation
+ * notice, so it can fit when one fewer does not. Below that, size only grows
+ * with the count and a binary search is safe.
  */
-export function clampBytes(s: string, max: number): string {
-  if (byteLength(s) <= max) return s;
-  let out = s;
-  while (out.length > 0 && byteLength(out) > max) {
-    // Overshoot by the current excess in characters, which converges fast and
-    // never lands mid-codepoint because slice() works on code units.
-    const excess = byteLength(out) - max;
-    out = out.slice(0, Math.max(0, out.length - Math.max(1, Math.ceil(excess / 2))));
+function countThatFits(total: number, max: number, render: (count: number) => string): number {
+  const fits = (count: number): boolean => byteLength(render(count)) <= max;
+  if (fits(total)) return total;
+  let low = 0;
+  let high = total - 1;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(mid)) low = mid;
+    else high = mid - 1;
   }
-  return out;
+  return low;
 }
 
 export function renderDigest(
@@ -81,25 +126,41 @@ export function renderDigest(
   const grouped = group(releases);
   for (const { key } of GROUPS) ordered.push(...(grouped.get(key) ?? []));
 
-  let included = ordered;
-  let truncated = 0;
-  let html = buildHtml(included, date, 0, dashboard);
+  const total = ordered.length;
+  const cards = ordered.map((r) =>
+    toCard(
+      r,
+      (card) =>
+        byteLength(renderRelease(card)) <= CARD_MAX_BYTES &&
+        byteLength(buildHtml([card], date, total - 1, dashboard)) <= maxBytes,
+    ),
+  );
 
-  while (included.length > 0 && byteLength(html) > maxBytes) {
-    // Drop from the end — the least important group — one at a time. Digests
-    // are ~10-20 releases in normal operation, so this loop effectively never
-    // runs; it exists so an anomalous day degrades visibly instead of failing.
-    included = included.slice(0, -1);
-    truncated = ordered.length - included.length;
-    html = buildHtml(included, date, truncated, dashboard);
+  // Drop from the end — the least important group. Digests are ~10-20 releases
+  // in normal operation, so this effectively never drops any; it exists so an
+  // anomalous day degrades visibly instead of failing.
+  const render = (count: number): string =>
+    buildHtml(cards.slice(0, count), date, total - count, dashboard);
+  let count = countThatFits(total, maxBytes, render);
+  let html = render(count);
+
+  // An email with no releases in it marks nothing as emailed, so tomorrow's
+  // would be the same email. Give up the styling before giving up the content.
+  const [first] = cards;
+  if (count === 0 && first) {
+    count = 1;
+    html = buildPlainHtml(first, date, total - 1, dashboard, maxBytes);
   }
 
+  const included = ordered.slice(0, count);
+  const truncated = total - count;
+
   const counts = countByGroup(ordered);
-  const title = buildTitle(counts, ordered.length);
+  const title = buildTitle(counts, total);
 
   return {
     title,
-    message: clampBytes(buildMessage(ordered, counts, truncated, dashboard), MESSAGE_MAX_BYTES),
+    message: buildMessage(included, counts, truncated, dashboard),
     html,
     ids: included.map((r) => r.id),
     truncated,
@@ -122,33 +183,52 @@ function buildTitle(counts: Map<Verdict | "untriaged", number>, total: number): 
   return major > 0 ? `${total} ${noun} (${major} major)` : `${total} ${noun}`;
 }
 
-/** The text/plain part: counts and the major items, not the whole digest again. */
+/**
+ * The text/plain part: counts and the major items, not the whole digest again.
+ *
+ * It has its own cap, so it can run out of room for majors the HTML part does
+ * show. Those are counted apart from `truncated`, which is releases in neither
+ * part. The list gives way to the notices and the archive link, never the
+ * other way round.
+ */
 function buildMessage(
-  releases: readonly ReleaseWithApp[],
+  included: readonly ReleaseWithApp[],
   counts: Map<Verdict | "untriaged", number>,
   truncated: number,
   dashboard: string,
 ): string {
-  const lines: string[] = [];
   const parts = GROUPS.filter(({ key }) => (counts.get(key) ?? 0) > 0).map(
     ({ key, label }) => `${counts.get(key)} ${label.toLowerCase()}`,
   );
-  lines.push(`${releases.length} new release${releases.length === 1 ? "" : "s"}: ${parts.join(", ")}.`);
+  const total = included.length + truncated;
+  const heading = `${total} new release${total === 1 ? "" : "s"}: ${parts.join(", ")}.`;
 
-  const major = releases.filter((r) => r.verdict === "major");
-  if (major.length > 0) {
-    lines.push("", "Major:");
-    for (const r of major) {
-      lines.push(`- ${r.app_name} ${r.tag ?? ""}${r.breaking ? " [breaking]" : ""}`.trimEnd());
-      if (r.summary) lines.push(`  ${r.summary}`);
+  const major = included
+    .filter((r) => r.verdict === "major")
+    .map((r) => {
+      const name = shortenText(r.app_name, MESSAGE_FIELD_BYTES);
+      const tag = shortenText(r.tag ?? "", MESSAGE_FIELD_BYTES);
+      const line = `- ${name} ${tag}${r.breaking ? " [breaking]" : ""}`.trimEnd();
+      return r.summary ? `${line}\n  ${shortenText(r.summary, MESSAGE_FIELD_BYTES)}` : line;
+    });
+
+  const render = (listed: number): string => {
+    const lines = [heading];
+    if (listed > 0) lines.push("", "Major:", ...major.slice(0, listed));
+    const unlisted = major.length - listed;
+    if (unlisted > 0) {
+      lines.push(
+        "",
+        `${unlisted} more major release${unlisted === 1 ? "" : "s"} not listed here; see the HTML part.`,
+      );
     }
-  }
-
-  if (truncated > 0) {
-    lines.push("", `${truncated} further release${truncated === 1 ? "" : "s"} not shown.`);
-  }
-  if (dashboard) lines.push("", `Full archive: ${dashboard}`);
-  return lines.join("\n");
+    if (truncated > 0) {
+      lines.push("", `${truncated} further release${truncated === 1 ? "" : "s"} not shown.`);
+    }
+    if (dashboard) lines.push("", `Full archive: ${dashboard}`);
+    return lines.join("\n");
+  };
+  return render(countThatFits(major.length, MESSAGE_MAX_BYTES, render));
 }
 
 // The digest carries the dashboard's visual system (src/web/html.ts): one mono
@@ -246,7 +326,32 @@ function buildHtml(
 </body></html>`;
 }
 
-function renderRelease(r: ReleaseWithApp): string {
+/**
+ * One release with no styling, for a cap too small to hold the shell, the
+ * truncation notice and a card. RW_MAX_HTML_BYTES may be set as low as 1,024,
+ * which is.
+ */
+function buildPlainHtml(
+  r: Card,
+  date: string,
+  truncated: number,
+  dashboard: string,
+  maxBytes: number,
+): string {
+  const lines = [
+    `<!doctype html><meta charset="utf-8"><title>relwatch ${h(date)}</title>`,
+    `<p>${h(r.app_name)} ${h(r.tag ?? r.title ?? "(untitled)")}${r.breaking ? " BREAKING" : ""}</p>`,
+    "<p>Shortened to fit: RW_MAX_HTML_BYTES is too small for the full layout.</p>",
+  ];
+  if (truncated > 0) {
+    lines.push(`<p>${truncated} further release${truncated === 1 ? "" : "s"} not shown.</p>`);
+  }
+  const html = lines.join("\n");
+  const linked = `${html}\n<p><a href="${h(dashboard)}">Dashboard</a></p>`;
+  return dashboard && byteLength(linked) <= maxBytes ? linked : html;
+}
+
+function renderRelease(r: Card): string {
   const link = safeUrl(r.url);
   const title = h(r.tag ?? r.title ?? "(untitled)");
   const titleHtml = link
@@ -277,6 +382,10 @@ function renderRelease(r: ReleaseWithApp): string {
          </ul>`
       : "";
 
+  const shortened = r.shortened
+    ? `<p style="font:400 12px/1.55 ${MONO};color:${C.breaking};margin:6px 0 0;">Shortened to fit this email.</p>`
+    : "";
+
   return `
   <div style="background:${C.card};border:1px solid ${C.rule};border-left:2px solid ${rail(r)};
               padding:11px 13px 12px;margin-bottom:7px;">
@@ -287,5 +396,6 @@ function renderRelease(r: ReleaseWithApp): string {
     </div>
     ${summary}
     ${highlights}
+    ${shortened}
   </div>`;
 }

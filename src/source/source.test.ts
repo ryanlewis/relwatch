@@ -77,6 +77,10 @@ describe("clampNotes", () => {
     expect(clamped).toStartWith("xxxxxxxxxx");
     expect(clamped).toEndWith("[… truncated]");
   });
+
+  test("does not cut an emoji in half", () => {
+    expect(clampNotes("🎉".repeat(10), 5)).toBe("🎉🎉\n\n[… truncated]");
+  });
 });
 
 describe("toNewRelease", () => {
