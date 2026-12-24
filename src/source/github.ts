@@ -11,6 +11,7 @@ import {
   clampNotes,
   normaliseDate,
   repoParts,
+  rethrow,
   SourceError,
   type FetchOptions,
   type FetchResult,
@@ -91,7 +92,7 @@ export class GitHubSource implements Source {
     const res = await fetch(url, {
       headers,
       signal: opts.signal ?? AbortSignal.timeout(SOURCE_TIMEOUT_MS),
-    });
+    }).catch(rethrow);
 
     // The steady state: nothing changed, and this one is free.
     if (res.status === 304) {
