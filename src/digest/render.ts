@@ -10,7 +10,7 @@
 // avoid, so a dropped release is always visible in the email itself.
 import { DASHBOARD_URL, MAX_HTML_BYTES } from "../config.js";
 import type { ReleaseWithApp, Verdict } from "../db.js";
-import { byteLength, clampBytes } from "../text.js";
+import { byteLength, clampBytes, oneLine } from "../text.js";
 import { h, safeUrl } from "../web/html.js";
 
 /** Rendered in this order; "untriaged" is a real group, never a silent drop. */
@@ -206,10 +206,13 @@ function buildMessage(
   const major = included
     .filter((r) => r.verdict === "major")
     .map((r) => {
-      const name = shortenText(r.app_name, MESSAGE_FIELD_BYTES);
-      const tag = shortenText(r.tag ?? "", MESSAGE_FIELD_BYTES);
+      // Flattened first: a summary with a newline in it could otherwise print
+      // an archive line that nobody can tell from ours.
+      const field = (s: string): string => shortenText(oneLine(s), MESSAGE_FIELD_BYTES);
+      const name = field(r.app_name);
+      const tag = field(r.tag ?? "");
       const line = `- ${name} ${tag}${r.breaking ? " [breaking]" : ""}`.trimEnd();
-      return r.summary ? `${line}\n  ${shortenText(r.summary, MESSAGE_FIELD_BYTES)}` : line;
+      return r.summary ? `${line}\n  ${field(r.summary)}` : line;
     });
 
   const render = (listed: number): string => {

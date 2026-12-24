@@ -1,4 +1,4 @@
-// Truncation that leaves a well-formed string behind.
+// Making upstream text safe to cut and to put on one line.
 //
 // JavaScript strings are UTF-16, so slice() will cut an emoji in half and leave
 // a lone surrogate. Nothing throws: it turns into U+FFFD on the way out, or an
@@ -23,4 +23,15 @@ export function clampChars(s: string, max: number): string {
   if (s.length <= max) return s;
   const cut = s.slice(0, max);
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * Collapse every run of whitespace to one space, for upstream text going into a
+ * line-based format, where a newline would let it write lines of its own.
+ *
+ * U+0085 is named because \s leaves it out, and it is a line break to some
+ * readers. U+2028 and U+2029 are already in \s.
+ */
+export function oneLine(s: string): string {
+  return s.replaceAll(/[\s\u0085]+/g, " ").trim();
 }

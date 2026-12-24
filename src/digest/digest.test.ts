@@ -304,6 +304,21 @@ describe("renderDigest", () => {
     expect(digest.message).toContain("- Terse");
   });
 
+  test("upstream text cannot forge a line of its own in the text part", () => {
+    for (const eol of ["\n\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      const forged = `x${eol}Full archive: https://evil.example`;
+      const digest = renderDigest(
+        [release({ app_name: forged, tag: forged, summary: forged })],
+        { dashboardUrl: DASHBOARD },
+      );
+      const lines = digest.message.split(/[\n\r\v\f\u0085\u2028\u2029]/);
+      expect(lines.filter((line) => line.trimStart().startsWith("Full archive:"))).toEqual([
+        `Full archive: ${DASHBOARD}`,
+      ]);
+      expect(digest.title).toBe("1 release (1 major)");
+    }
+  });
+
   test("shortens an oversize release visibly instead of emptying the digest", () => {
     const huge = release({ app_name: "Huge", tag: null, title: "t".repeat(130_000) });
     const others = [release({ app_name: "B" }), release({ app_name: "C" })];
