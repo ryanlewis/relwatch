@@ -26,6 +26,11 @@ describe("parseRoster", () => {
     expect(parseRoster(JSON.stringify([UV, bare, feed]))).toEqual([UV, BUN, feed]);
   });
 
+  test("a blank homepage is no homepage", () => {
+    const blanks = ["", "  "].map((homepage) => ({ ...BUN, homepage }));
+    expect(parseRoster(JSON.stringify(blanks))).toEqual([BUN, BUN]);
+  });
+
   test("refuses a file that is not a JSON array", () => {
     expect(() => parseRoster(JSON.stringify({ apps: [UV] }))).toThrow(
       "roster file must contain a JSON array",
@@ -41,6 +46,13 @@ describe("parseRoster", () => {
     ["no name", { kind: "github", ref: "a/b" }, "entry 1 needs string name and ref"],
     ["no ref", { name: "b", kind: "github" }, "entry 1 needs string name and ref"],
     ["a numeric ref", { name: "b", kind: "github", ref: 7 }, "entry 1 needs string name and ref"],
+    ["a blank name", { name: " ", kind: "github", ref: "a/b" }, "entry 1 has a blank name"],
+    ["a blank ref", { name: "b", kind: "github", ref: " " }, "entry 1 has a blank ref"],
+    [
+      "a numeric homepage",
+      { name: "b", kind: "github", ref: "a/b", homepage: 42 },
+      "entry 1 has homepage 42; expected a string or null",
+    ],
     ["no kind", { name: "b", ref: "a/b" }, "entry 1 has kind undefined; expected github or rss"],
     [
       "an unknown kind",
@@ -115,6 +127,37 @@ describe("toRoster", () => {
     expect(roster).toEqual([
       { name: "ruff", kind: "github", ref: "astral-sh/ruff", homepage: null },
       { name: "uv", kind: "github", ref: "astral-sh/uv", homepage: "https://first.example" },
+    ]);
+  });
+
+  test("one repo in two spellings is one entry, but a feed URL keeps its case", () => {
+    const roster = toRoster([
+      { title: "a", feed_url: "https://feeds.example/A" },
+      { title: "b", feed_url: "https://feeds.example/a" },
+      { feed_url: "https://github.com/Astral-sh/uv/releases.atom" },
+      { feed_url: "https://github.com/astral-sh/UV/releases.atom" },
+    ]);
+    expect(roster.map((r) => r.ref)).toEqual([
+      "https://feeds.example/A",
+      "https://feeds.example/a",
+      "Astral-sh/uv",
+    ]);
+  });
+
+  test("a blank site_url is no homepage", () => {
+    const roster = toRoster([{ feed_url: "https://github.com/oven-sh/bun/releases", site_url: "" }]);
+    expect(roster).toEqual([{ ...BUN, name: "bun" }]);
+  });
+
+  test("a feed with no URL, or that is no feed at all, is reported by position", () => {
+    const uv = { feed_url: "https://github.com/astral-sh/uv/releases.atom" };
+    const roster = toRoster([{ title: "Lost" }, uv, { feed_url: " " }, null, { feed_url: 7 }]);
+    expect(roster.map((r) => r.ref)).toEqual(["astral-sh/uv"]);
+    expect(errors.mock.calls.flat()).toEqual([
+      "[import] skipping feed 0 (Lost): no feed_url",
+      "[import] skipping feed 2 (untitled): no feed_url",
+      "[import] skipping feed 3: not an object",
+      "[import] skipping feed 4 (untitled): no feed_url",
     ]);
   });
 
@@ -240,12 +283,13 @@ describe("run as a script", () => {
       expect(existsSync(dbPath())).toBe(false);
     });
 
-    test("a re-run takes up an edited name without adding the app again", async () => {
+    test("a re-run takes up an edited name, and adds no app and blanks no homepage", async () => {
       const first = await seed([write("roster.json", JSON.stringify([UV, BUN]))]);
       expect(first.code).toBe(0);
       expect(first.stdout).toContain(`[seed] 2 apps into ${dbPath()}`);
 
-      const second = await seed([write("roster.json", JSON.stringify([{ ...UV, name: "uv!" }, BUN]))]);
+      const edited = [{ ...UV, name: "uv!", homepage: "" }, BUN];
+      const second = await seed([write("roster.json", JSON.stringify(edited))]);
       expect(second.code).toBe(0);
       expect(second.stdout).toContain('[seed] {"apps":2,');
       expect(readStore((s) => s.listApps())).toMatchObject([BUN, { ...UV, name: "uv!" }]);
@@ -300,6 +344,8 @@ describe("run as a script", () => {
       const feeds = [
         { title: "Release notes from uv", feed_url: "https://github.com/astral-sh/uv/releases.atom" },
         { title: "Not a repo", feed_url: "https://github.com/neovim" },
+        { title: "Lost" },
+        null,
         { title: "Notes", feed_url: "https://n.example/rss", site_url: "https://n.example" },
       ];
       await serving(
@@ -312,6 +358,8 @@ describe("run as a script", () => {
             { name: "uv", kind: "github", ref: "astral-sh/uv", homepage: null },
           ]);
           expect(stderr).toContain("[import] skipping https://github.com/neovim: ");
+          expect(stderr).toContain("[import] skipping feed 2 (Lost): no feed_url");
+          expect(stderr).toContain("[import] skipping feed 3: not an object");
           expect(stderr).toContain("[import] 2 apps (1 github, 1 rss)");
 
           expect(seen).toEqual([{ url: `${base}/v1/categories/6/feeds`, token: "s3cret" }]);
