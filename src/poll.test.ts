@@ -377,6 +377,30 @@ describe("poll — rate limiting", () => {
     store.close();
   });
 
+  test("a 429 from one feed leaves the other feeds polled", async () => {
+    const store = new Store(":memory:");
+    const feeds = ["https://a.test/feed", "https://b.test/feed"];
+    for (const ref of feeds) store.upsertApp({ name: ref, kind: "rss", ref });
+    const realFetch = globalThis.fetch;
+    const handler = (input: string | Request | URL) =>
+      Promise.resolve(
+        (input instanceof Request ? input.url : String(input)) === feeds[0]
+          ? new Response("", { status: 429 })
+          : new Response("<rss><channel><item><guid>b</guid></item></channel></rss>"),
+      );
+    globalThis.fetch = Object.assign(handler, { preconnect: realFetch.preconnect });
+    try {
+      // The real source: whether it raises the flag is the thing under test.
+      const summary = await poll(store, defaultSources());
+      expect(summary.failed.map((f) => f.app)).toEqual(["rss:https://a.test/feed"]);
+      expect(summary.inserted).toBe(1);
+      expect(summary.notPolled).toEqual([]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    store.close();
+  });
+
   test("the cycle's log line counts the apps it skipped and says why", async () => {
     const store = new Store(":memory:");
     for (const ref of ["a/a", "b/b", "c/c"]) store.upsertApp({ name: ref, kind: "github", ref });

@@ -1,7 +1,14 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { GitHubSource, parseRepoRef, readGitHubToken, resetGitHubTokenCache } from "./github.js";
 import { parseFeed, RssSource } from "./rss.js";
-import { clampNotes, normaliseDate, SourceError, toNewRelease } from "./index.js";
+import {
+  clampNotes,
+  deriveAppName,
+  normaliseDate,
+  SourceError,
+  toNewRelease,
+  type FetchedRelease,
+} from "./index.js";
 
 // --- fetch stubbing --------------------------------------------------------
 // Sources call global fetch directly, so tests swap it out. Every test that
@@ -11,6 +18,16 @@ afterEach(() => {
   globalThis.fetch = realFetch;
   resetGitHubTokenCache();
 });
+
+/** What a promise rejected with. Bun types `.rejects` as sync, so it can't be awaited. */
+function rejection(p: Promise<unknown>): Promise<unknown> {
+  return p.then(
+    () => {
+      throw new Error("expected a rejection");
+    },
+    (err: unknown) => err,
+  );
+}
 
 interface StubCall {
   url: string;
@@ -62,6 +79,13 @@ describe("normaliseDate", () => {
     expect(normaliseDate("not a date")).toBeNull();
     expect(normaliseDate(null)).toBeNull();
     expect(normaliseDate("")).toBeNull();
+  });
+
+  test("returns null for a year that would not sort", () => {
+    // Date.parse reads "12345" as a year, and ISO writes that with a sign. The
+    // store compares these as strings, where "+" comes before every digit.
+    expect(normaliseDate("12345")).toBeNull();
+    expect(normaliseDate("-000001-01-01T00:00:00Z")).toBeNull();
   });
 });
 
@@ -120,6 +144,28 @@ describe("parseRepoRef", () => {
     expect(() => parseRepoRef("neovim")).toThrow(SourceError);
     expect(() => parseRepoRef("")).toThrow(SourceError);
     expect(() => parseRepoRef("https://github.com/")).toThrow(SourceError);
+  });
+});
+
+describe("repo refs", () => {
+  test.each([
+    ["a/b.git/", "a/b"],
+    ["a/b.git.git", "a/b"],
+    ["a/b.git/releases", "a/b"],
+    ["a/b /releases", "a/b"],
+    ["a/releases/releases", "a/releases"],
+    ["https://github.com/a/b/releases/tag/v1", "a/b"],
+    ["github.com/a/b", "a/b"],
+    ["a/github.com", "a/github.com"],
+  ])("%s is %s, and stays so when parsed again", (ref, repo) => {
+    expect(parseRepoRef(ref)).toBe(repo);
+    expect(parseRepoRef(repo)).toBe(repo);
+    expect(deriveAppName("github", ref)).toBe(deriveAppName("github", repo));
+  });
+
+  test("a name is never empty", () => {
+    expect(deriveAppName("rss", "file:///etc/hostname")).toBe("file:///etc/hostname");
+    expect(deriveAppName("github", "/ /")).toBe("/ /");
   });
 });
 
@@ -215,10 +261,37 @@ describe("GitHubSource", () => {
     expect(releases[0]?.published_at).toBe("2026-01-01T00:00:00.000Z");
   });
 
+  test("survives fields of the wrong type", async () => {
+    stubFetch(() => ({
+      body: JSON.stringify([
+        { id: 1, tag_name: 7, name: 7, html_url: {}, body: [true], published_at: 12345 },
+        { id: null, tag_name: "v2" },
+        { id: {}, tag_name: 3 },
+      ]),
+    }));
+    const { releases } = await new GitHubSource().fetch("o/r", {});
+    expect(releases).toEqual([
+      { ext_id: "1", tag: null, title: null, url: null, notes: null, published_at: null },
+      {
+        ext_id: "v2",
+        tag: "v2",
+        title: "v2",
+        url: "https://github.com/o/r/releases/tag/v2",
+        notes: null,
+        published_at: null,
+      },
+    ]);
+  });
+
+  test.each(["", "<html>captive portal</html>", "[{"])("raises SourceError on a 200 that is not JSON (%j)", async (body) => {
+    stubFetch(() => ({ body }));
+    expect(await rejection(new GitHubSource().fetch("o/r", {}))).toBeInstanceOf(SourceError);
+  });
+
   test("raises SourceError carrying the status on a non-2xx", async () => {
     const source = new GitHubSource();
     stubFetch(() => ({ status: 404, body: "{}" }));
-    expect(source.fetch("o/r", {})).rejects.toThrow(SourceError);
+    expect(await rejection(source.fetch("o/r", {}))).toBeInstanceOf(SourceError);
 
     // 403 is how the rate limit shows up; the poller logs the status.
     stubFetch(() => ({ status: 403, body: "{}" }));
@@ -277,9 +350,9 @@ describe("GitHubSource", () => {
     expect(err instanceof SourceError && err.rateLimited).toBe(true);
   });
 
-  test("raises when the body isn't an array (an error object, say)", () => {
+  test("raises when the body isn't an array (an error object, say)", async () => {
     stubFetch(() => ({ body: JSON.stringify({ message: "Not Found" }) }));
-    expect(new GitHubSource().fetch("o/r", {})).rejects.toThrow(SourceError);
+    expect(await rejection(new GitHubSource().fetch("o/r", {}))).toBeInstanceOf(SourceError);
   });
 
   test("sends no Authorization header when no token file exists", async () => {
@@ -418,13 +491,107 @@ describe("parseFeed", () => {
   });
 });
 
+const rss = (item: string) => `<rss><channel><item>${item}</item></channel></rss>`;
+const atom = (entry: string, attrs = "") => `<feed ${attrs}><entry>${entry}</entry></feed>`;
+
+describe("parseFeed — what real feeds contain", () => {
+  const FEED = "https://x.test/blog/feed.xml";
+  const only = (xml: string) => parseFeed(xml, FEED)[0];
+
+  test("decodes numeric and HTML entities, once", () => {
+    expect(only(rss("<guid>g</guid><title>It&#8217;s 1.0 &#x2014; new&hellip;</title>"))?.title).toBe("It’s 1.0 — new…");
+    // Escaped twice upstream means the text shows an entity. Decoding twice
+    // would turn someone's example markup into markup.
+    expect(only(rss("<guid>g</guid><title>&amp;lt;b&amp;gt; &amp;#8217;</title>"))?.title).toBe("&lt;b&gt; &#8217;");
+    // CDATA is literal by definition.
+    expect(only(rss("<guid>g</guid><title><![CDATA[a &#8217; b]]></title>"))?.title).toBe("a &#8217; b");
+  });
+
+  test("still refuses a feed that expands entities without end", () => {
+    const bomb = `<!DOCTYPE r [<!ENTITY big "${"z".repeat(9000)}">]>${rss(`<guid>g</guid><title>${"&big;".repeat(20)}</title>`)}`;
+    expect(() => parseFeed(bomb, FEED)).toThrow(SourceError);
+  });
+
+  test("keeps an item whose only identity is a link with an attribute", () => {
+    const xml = `<rss><channel><item><title>t</title><link rel="x">https://x.test/a</link></item></channel></rss>`;
+    expect(parseFeed(xml, FEED)[0]).toMatchObject({ ext_id: "https://x.test/a", url: "https://x.test/a" });
+  });
+
+  test("reads xhtml notes with their markup in order", () => {
+    const content = '<content type="xhtml"><div xmlns="x"><h2>Fixes</h2><p>a &amp; <b>b</b></p><h2>New</h2></div></content>';
+    expect(only(atom(`<id>i</id>${content}`))?.notes).toBe("<h2>Fixes</h2><p>a &amp; <b>b</b></p><h2>New</h2>");
+  });
+
+  test("tries the summary when the content is empty", () => {
+    expect(only(atom('<id>i</id><content type="xhtml"><div/></content><summary>s</summary>'))?.notes).toBe("s");
+    expect(only(atom("<id>i</id><content/><summary>s</summary>"))?.notes).toBe("s");
+  });
+
+  test("a feed with an unclosed div still parses", () => {
+    // Undecoded, as it always was, rather than losing the feed over its notes.
+    expect(only(atom("<id>i</id><title>v1&#8217;</title><content><div>open</content>"))).toMatchObject({
+      ext_id: "i",
+      title: "v1&#8217;",
+    });
+  });
+
+  test("mismatched divs do not put one release's text under another's id", () => {
+    const contents = ["<div>a</p>", "x", "b</div><p>"];
+    const entries = contents.map(
+      (c, i) => `<entry><id>${i + 1}</id><title>${i + 1}</title><content>${c}</content></entry>`,
+    );
+    const xml = `<feed>${entries.join("")}</feed>`;
+    expect(parseFeed(xml, FEED).map((r) => [r.ext_id, r.title])).toEqual([["1", "1"], ["2", "2"], ["3", "3"]]);
+  });
+
+  test("an empty or unreadable date does not hide the next one", () => {
+    const updated = "<updated>2026-01-01T00:00:00Z</updated>";
+    expect(only(atom(`<id>i</id><published/>${updated}`))?.published_at).toBe("2026-01-01T00:00:00.000Z");
+    expect(only(atom(`<id>i</id><published>soon</published>${updated}`))?.published_at).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  test.each([
+    ["/v1", "", "https://x.test/v1"],
+    ["v1", "", "https://x.test/blog/v1"],
+    ["//y.test/v1", "", "https://y.test/v1"],
+    ["v1", 'xml:base="https://y.test/r/"', "https://y.test/r/v1"],
+    ["v1", 'xml:base="/r/"', "https://x.test/r/v1"],
+    ["v1", 'xml:base="https://["', "https://x.test/blog/v1"],
+    ["https://z.test/?a=1&#38;b=2", 'xml:base="https://y.test/"', "https://z.test/?a=1&b=2"],
+  ])("resolves the link %s against the feed (%s)", (href, attrs, expected) => {
+    expect(only(atom(`<id>i</id><link href="${href}"/>`, attrs))?.url).toBe(expected);
+  });
+
+  test("an entry's xml:base builds on the feed's", () => {
+    const xml = '<feed xml:base="https://y.test/a/"><entry xml:base="b/"><id>i</id><link href="v1"/></entry></feed>';
+    expect(only(xml)?.url).toBe("https://y.test/a/b/v1");
+  });
+
+  test.each(["javascript:alert(1)", "mailto:a@x.test", "file:///etc/hostname", "https://["])(
+    "leaves the url null for %s",
+    (href) => {
+      expect(only(atom(`<id>i</id><link href="${href}"/>`))?.url).toBeNull();
+    },
+  );
+
+  test("says how many items it could not identify", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      parseFeed("<rss><channel><item><title>x</title></item><item/><item><guid>g</guid></item></channel></rss>", FEED);
+      expect(warn.mock.calls).toEqual([[`[source] ${FEED}: skipped 2 of 3 items with no id or link`]]);
+      warn.mockClear();
+      parseFeed(ATOM, FEED);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 // ext_id is what the store dedupes on. If a parser change moves one, every
 // release in that feed comes back as news, so these hold the derivation still,
 // oddities included. Do not update an expectation here to make a fix pass.
 describe("parseFeed — ext_id never moves", () => {
-  const rss = (item: string) => `<rss><channel><item>${item}</item></channel></rss>`;
-  const atom = (entry: string) => `<feed><entry>${entry}</entry></feed>`;
-
   test.each([
     ["guid over link", rss("<guid>g-1</guid><link>https://x.test/a</link>"), "g-1"],
     ["guid with an attribute", rss('<guid isPermaLink="false"> g-1 </guid>'), "g-1"],
@@ -471,8 +638,125 @@ describe("RssSource", () => {
     expect(result.releases).toHaveLength(1);
   });
 
-  test("raises SourceError on a non-2xx", () => {
-    stubFetch(() => ({ status: 500, body: "" }));
-    expect(new RssSource().fetch("https://example.com/feed", {})).rejects.toThrow(SourceError);
+  test("resolves relative links against where a redirect ended up", async () => {
+    const moved = Object.defineProperty(new Response(rss("<link>/v1</link>")), "url", {
+      value: "https://y.test/feed",
+    });
+    globalThis.fetch = Object.assign(() => Promise.resolve(moved), { preconnect: realFetch.preconnect });
+    const { releases } = await new RssSource().fetch("https://x.test/feed", {});
+    expect(releases[0]).toMatchObject({ ext_id: "/v1", url: "https://y.test/v1" });
+  });
+
+  test("raises SourceError on a non-2xx", async () => {
+    // A body that parses, so that only the status can be what raises.
+    stubFetch(() => ({ status: 500, body: ATOM }));
+    const err = await rejection(new RssSource().fetch("https://example.com/feed", {}));
+    expect(err).toBeInstanceOf(SourceError);
+    expect(String(err)).toContain("feed 500");
+  });
+
+  test("a 429 is that feed's own trouble, not a rate limit on the kind", async () => {
+    // Feeds are on different hosts and share no quota. Were this flagged, the
+    // poller would skip every other feed on the roster.
+    stubFetch(() => ({ status: 429, body: "" }));
+    const err = await rejection(new RssSource().fetch("https://example.com/feed", {}));
+    expect(err).toBeInstanceOf(SourceError);
+    if (err instanceof SourceError) expect(err.rateLimited).toBe(false);
+  });
+});
+
+function expectUsable(releases: FetchedRelease[]): void {
+  for (const r of releases) {
+    expect(r.ext_id.trim()).not.toBe("");
+    if (r.published_at !== null) expect(r.published_at).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z$/);
+    for (const v of [r.tag, r.title, r.url, r.notes]) expect(v === null || typeof v === "string").toBe(true);
+  }
+}
+
+// --- properties ------------------------------------------------------------
+// A small, seeded sample of input nobody would write by hand. Fixed seed: a
+// failure here has to be the change under test, not the day's luck.
+describe("whatever upstream sends", () => {
+  let state = 0;
+  const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const oneOf = <T>(from: readonly T[]): T => from[Math.floor(random() * from.length)]!;
+  const upTo = <T>(n: number, make: () => T): T[] => Array.from({ length: Math.floor(random() * (n + 1)) }, make);
+
+  const TAGS = ["guid", "id", "link", "title", "published", "updated", "content", "summary", "div", "__proto__"];
+  const VALUES = [
+    "", "v1", "&#8217;", "&amp;lt;", "&#0;", "&#xD83C;", "&", "<b>x</b>", "<div>open", "</div>", "<![CDATA[&#38;]]>",
+    "/a", "https://x.test/a", "javascript:x", "http://", "2026-01-01T00:00:00Z", "12345", "junk", "0",
+  ];
+  const ATTRS = ["", ' type="xhtml"', ' rel="self"', ' href="/a"', ' href=""', ' xml:base="https://["'];
+  const JSON_VALUES = [null, 0, -1.5, true, "", " ", "v1", "12345", "2026-01-01T00:00:00Z", [], ["a"], {}];
+  const FIELDS = ["id", "tag_name", "name", "html_url", "body", "draft", "published_at", "created_at"];
+
+  const element = () => {
+    const tag = oneOf(TAGS);
+    return `<${tag}${oneOf(ATTRS)}>${oneOf(VALUES)}</${tag}>`;
+  };
+  const feed = () => {
+    const xml = oneOf([rss, atom])(upTo(6, element).join(""));
+    return random() < 0.3 ? xml.slice(0, Math.floor(random() * xml.length)) : xml;
+  };
+
+  test("a feed gives usable releases, newest first, or a SourceError", () => {
+    state = 1;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    let parsed = 0;
+    try {
+      for (let i = 0; i < 1000; i++) {
+        let releases: FetchedRelease[];
+        try {
+          releases = parseFeed(feed(), "https://x.test/feed");
+        } catch (err) {
+          expect(err).toBeInstanceOf(SourceError);
+          continue;
+        }
+        parsed += releases.length;
+        expectUsable(releases);
+        for (const r of releases) if (r.url !== null) expect(r.url).toMatch(/^https?:\/\//);
+        const dates = releases.map((r) => r.published_at ?? "");
+        expect(dates).toEqual(dates.toSorted().toReversed());
+      }
+    } finally {
+      warn.mockRestore();
+    }
+    // Or the loop could pass by never getting past the errors.
+    expect(parsed).toBeGreaterThan(100);
+  });
+
+  test("a GitHub payload gives usable releases or a SourceError", async () => {
+    state = 2;
+    const release = () => Object.fromEntries(FIELDS.map((f) => [f, oneOf(JSON_VALUES)]));
+    stubFetch(() => ({ body: JSON.stringify(random() < 0.1 ? oneOf(JSON_VALUES) : upTo(4, release)) }));
+    const results = await Promise.allSettled(
+      Array.from({ length: 300 }, () => new GitHubSource().fetch("o/r", {})),
+    );
+    for (const r of results) {
+      if (r.status === "fulfilled") expectUsable(r.value.releases);
+      else expect(r.reason).toBeInstanceOf(SourceError);
+    }
+    expect(results.filter((r) => r.status === "fulfilled").length).toBeGreaterThan(200);
+  });
+
+  test("a repo ref parses to something that parses to itself", () => {
+    state = 3;
+    const parts = ["a", "b.git", ".git", "releases", "releases.atom", "", " ", "github.com", "https:", "tag"];
+    let parsed = 0;
+    for (let i = 0; i < 1000; i++) {
+      const ref = oneOf(["", "/", "https://github.com/"]) + upTo(5, () => oneOf(parts)).join("/");
+      let repo: string;
+      try {
+        repo = parseRepoRef(ref);
+      } catch (err) {
+        expect(err).toBeInstanceOf(SourceError);
+        continue;
+      }
+      parsed++;
+      expect(parseRepoRef(repo)).toBe(repo);
+      expect(deriveAppName("github", ref)).toBe(deriveAppName("github", repo));
+    }
+    expect(parsed).toBeGreaterThan(100);
   });
 });

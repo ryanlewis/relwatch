@@ -17,13 +17,26 @@ import {
 
 // Attributes are kept (Atom's <link href="…"> carries the URL in one) and text
 // is left unparsed, so a tag like "1.10" never becomes the number 1.1.
-const parser = new XMLParser({
+const OPTIONS = {
   ignoreAttributes: false,
   attributeNamePrefix: "@_",
   parseTagValue: false,
   parseAttributeValue: false,
   trimValues: true,
-});
+};
+
+// Each feed is parsed twice, because an item's id and its text need different
+// decoding. ext_id is what the store dedupes on, and every one already stored
+// was read by a parser that leaves `&#38;` and `&nbsp;` alone: decode them and
+// the whole feed comes back as news. So this parser's options do not change.
+const idParser = new XMLParser(OPTIONS);
+
+// What is displayed gets numeric and HTML entities decoded, in the parser's own
+// single pass and under its default expansion limits. A second pass of ours
+// would turn the `&lt;` of someone's example into a tag. A div is kept as raw
+// markup: it is how Atom wraps xhtml, and as a tree its children come back
+// grouped by tag name, which files every heading apart from its list.
+const displayParser = new XMLParser({ ...OPTIONS, htmlEntities: true, stopNodes: ["..div"] });
 
 type XmlNode = Record<string, unknown>;
 
@@ -50,6 +63,24 @@ function text(v: unknown): string | null {
   return null;
 }
 
+/** Like `text`, but reads the markup of an xhtml body too. */
+function body(v: unknown): string | null {
+  return text(v) ?? (isNode(v) ? text(v["div"]) : null);
+}
+
+/** The first of several elements that `read` can make something of. */
+function firstOf(
+  node: XmlNode,
+  read: (v: unknown) => string | null,
+  ...keys: string[]
+): string | null {
+  for (const k of keys) {
+    const value = read(node[k]);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
 /** First non-null value among several possible element names. */
 function pick(node: XmlNode, ...keys: string[]): unknown {
   for (const k of keys) {
@@ -61,6 +92,9 @@ function pick(node: XmlNode, ...keys: string[]): unknown {
 /**
  * Extract a link. Atom puts it in `href`, preferring rel="alternate"; RSS puts
  * it in the element text.
+ *
+ * This is also an item's id when it has no other, so a new shape is read last:
+ * ahead of the others, it would change the id of an item that already had one.
  */
 function linkOf(node: XmlNode): string | null {
   const raw = pick(node, "link");
@@ -78,10 +112,34 @@ function linkOf(node: XmlNode): string | null {
   for (const candidate of asArray(raw)) {
     if (isNode(candidate)) {
       const href = candidate["@_href"];
-      if (typeof href === "string") return href.trim() || null;
+      if (typeof href === "string" && href.trim()) return href.trim();
     }
   }
+  // Last, an RSS link that carries an attribute and so parses to a node.
+  for (const candidate of asArray(raw)) {
+    const inner = text(candidate);
+    if (inner !== null) return inner;
+  }
   return null;
+}
+
+/** The URL an item's links are relative to: each xml:base builds on the last. */
+function baseOf(ref: string, ...nodes: XmlNode[]): string | undefined {
+  let base = URL.parse(ref)?.href;
+  for (const node of nodes) {
+    const own = node["@_xml:base"];
+    if (typeof own === "string") base = URL.parse(own, base)?.href ?? base;
+  }
+  return base;
+}
+
+/**
+ * Resolve a feed's link, or null if it is not a web page. Stored relative, it
+ * would point at whatever host serves the dashboard.
+ */
+function resolveLink(href: string | null, base: string | undefined): string | null {
+  const url = href === null ? null : URL.parse(href, base);
+  return url?.protocol === "https:" || url?.protocol === "http:" ? url.href : null;
 }
 
 export class RssSource implements Source {
@@ -104,14 +162,20 @@ export class RssSource implements Source {
     }
     if (!res.ok) throw new SourceError(`feed ${res.status} for ${ref}`, res.status);
 
-    const releases = parseFeed(await res.text(), ref);
+    // Relative links are relative to where a redirect ended up.
+    const releases = parseFeed(await res.text(), ref, res.url || ref);
     const limited = opts.limit === undefined ? releases : releases.slice(0, opts.limit);
     return { releases: limited, etag: res.headers.get("etag"), notModified: false };
   }
 }
 
-/** Exported for tests: parse a feed body into releases, newest first. */
-export function parseFeed(xml: string, ref: string): FetchedRelease[] {
+interface ParsedFeed {
+  /** Outermost first, for the xml:base each may carry. */
+  parents: XmlNode[];
+  items: unknown[];
+}
+
+function readFeed(parser: XMLParser, xml: string, ref: string): ParsedFeed {
   let doc: unknown;
   try {
     doc = parser.parse(xml);
@@ -129,7 +193,36 @@ export function parseFeed(xml: string, ref: string): FetchedRelease[] {
   const rawItems = feed ? asArray(feed["entry"]) : channel ? asArray(channel["item"]) : [];
   if (!feed && !channel) throw new SourceError(`not an RSS or Atom feed: ${ref}`);
 
-  const items = rawItems.filter(isNode).map(toFetched).filter(isFetched);
+  return { parents: [rss, feed ?? channel].filter(isNode), items: rawItems };
+}
+
+/**
+ * The same feed, decoded for display. Falls back to `raw` when the two parses
+ * disagree on the items: an unclosed div swallows whatever follows it, and
+ * undecoded text is a smaller loss than the feed, or than one release's notes
+ * under another's id.
+ */
+function readForDisplay(raw: ParsedFeed, xml: string, ref: string): ParsedFeed {
+  try {
+    const shown = readFeed(displayParser, xml, ref);
+    return shown.items.length === raw.items.length ? shown : raw;
+  } catch {
+    return raw;
+  }
+}
+
+/** Exported for tests: parse a feed body into releases, newest first. */
+export function parseFeed(xml: string, ref: string, url = ref): FetchedRelease[] {
+  const raw = readFeed(idParser, xml, ref);
+  const shown = readForDisplay(raw, xml, ref);
+  const base = baseOf(url, ...shown.parents);
+
+  const items = raw.items.map((item, i) => toFetched(item, shown.items[i], base)).filter(isFetched);
+
+  const skipped = raw.items.length - items.length;
+  if (skipped > 0) {
+    console.warn(`[source] ${ref}: skipped ${skipped} of ${raw.items.length} items with no id or link`);
+  }
 
   // Feeds are conventionally newest-first but not required to be. Sort so
   // backfill's "last N" takes the newest N, not whatever happened to be on top.
@@ -145,19 +238,26 @@ function isFetched(r: FetchedRelease | null): r is FetchedRelease {
   return r !== null;
 }
 
-function toFetched(item: XmlNode): FetchedRelease | null {
-  const link = linkOf(item);
+/** `raw` gives the id and nothing else; everything displayed is from `shown`. */
+function toFetched(raw: unknown, shown: unknown, base: string | undefined): FetchedRelease | null {
+  if (!isNode(raw) || !isNode(shown)) return null;
   // guid/id is the stable identifier; the link is the only fallback that stays
   // constant across re-fetches. A title would change when upstream edits it.
-  const extId = text(pick(item, "guid", "id")) ?? link;
+  // As written, unresolved: resolving it would change the id.
+  const extId = text(pick(raw, "guid", "id")) ?? linkOf(raw);
   if (!extId) return null;
 
-  const title = text(pick(item, "title"));
-  const published = normaliseDate(
-    text(pick(item, "published", "pubDate", "updated", "dc:date")),
+  const title = text(shown["title"]);
+  const published = firstOf(
+    shown,
+    (v) => normaliseDate(text(v)),
+    "published",
+    "pubDate",
+    "updated",
+    "dc:date",
   );
   const notes = clampNotes(
-    text(pick(item, "content", "content:encoded", "description", "summary")),
+    firstOf(shown, body, "content", "content:encoded", "description", "summary"),
   );
 
   return {
@@ -166,7 +266,7 @@ function toFetched(item: XmlNode): FetchedRelease | null {
     // ("v1.2.3", "Forgejo v13.0.1"), which is what the dashboard shows.
     tag: title,
     title,
-    url: link,
+    url: resolveLink(linkOf(shown), baseOf(base ?? "", shown)),
     notes,
     published_at: published,
   };
