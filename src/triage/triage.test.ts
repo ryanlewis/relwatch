@@ -248,7 +248,8 @@ describe("callWithRetry", () => {
   test("rethrows a non-Error rejection as an Error", async () => {
     const provider: Provider = {
       name: "rude",
-      triage: () => Promise.reject(new ProviderError("just a string", 500)),
+      // oxlint-disable-next-line prefer-promise-reject-errors -- the rudeness is the point
+      triage: () => Promise.reject("just a string"),
     };
     const err = await catchError(callWithRetry(provider, INPUT, NO_BACKOFF));
     expect(err).toBeInstanceOf(Error);
@@ -754,6 +755,13 @@ describe("AiSdkProvider — over HTTP", () => {
       expect(bodies).toHaveLength(2);
     });
   }
+
+  test("openai-responses: asks for a stream and for nothing to be stored", async () => {
+    // The tier refuses a request without both, and only a live call would say so.
+    const bodies = stubFetch(() => openaiStream(openaiEvents(JSON.stringify(OK))));
+    await callWithRetry(new AiSdkProvider("openai-responses"), INPUT, NO_BACKOFF);
+    expect(JSON.parse(bodies[0]!)).toMatchObject({ store: false, stream: true });
+  });
 
   /** The waits between attempts when every reply is a 429 with `headers`. */
   function delaysFor(headers: Record<string, string>, backend: Backend = "anthropic") {
