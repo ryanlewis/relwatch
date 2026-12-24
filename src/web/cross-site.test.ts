@@ -135,14 +135,20 @@ test.each<[string, Headers]>([
 });
 
 /**
- * Every path the route table matches, read from its source, so a route added
- * later is tried without anyone having to remember this file.
+ * Every path routes.ts names, read from its source, so a route added there later
+ * is tried without anyone having to remember this file. That means each regex
+ * literal starting `^\/`, however it is used, and each double-quoted string
+ * starting with a slash. A path built any other way, or in another file, is not
+ * seen.
  */
 async function paths(): Promise<string[]> {
   const source = await Bun.file(`${import.meta.dir}/routes.ts`).text();
   const literal = [...source.matchAll(/"(\/[^"\s]*)"/g)].map((m) => m[1] ?? "");
-  const pattern = [...source.matchAll(/\/(\^\\\/.*?\$)\/[a-z]*\.(?:exec|test)\(/g)].map((m) => {
-    const path = (m[1] ?? "").slice(1, -1).replaceAll("\\/", "/").replaceAll("(\\d+)", "1");
+  const pattern = [...source.matchAll(/\/(\^\\\/(?:\\.|[^\\/\n])*)\//g)].map((m) => {
+    const path = (m[1] ?? "")
+      .replace(/^\^|\$$/g, "")
+      .replaceAll("\\/", "/")
+      .replaceAll("(\\d+)", "1");
     // A pattern this can't turn into a path needs teaching here, not skipping.
     expect(path).toMatch(new RegExp(m[1] ?? ""));
     return path;

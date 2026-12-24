@@ -389,7 +389,13 @@ answers `403`, because relwatch can't tell its own pages from another site's.
 nginx's `proxy_pass` rewrites `Host` unless told not to. Over https, current
 browsers say themselves whether a request came from another site, so what the
 proxy does to `Host` doesn't matter. One from before 2023 may not, and then
-needs `X-Forwarded-Proto` or `RW_DASHBOARD_URL` as well.
+needs `X-Forwarded-Proto: https` or `RW_DASHBOARD_URL` as well. Caddy behind
+another proxy overwrites that header with `http` unless the outer proxy is
+listed in its `trusted_proxies`.
+
+`RW_DASHBOARD_URL` holds one address, and the digest's links use it too. If
+people open the dashboard under more than one name, correct the proxy's headers
+instead.
 
 Files relwatch expects on the host, all `0600`:
 

@@ -107,6 +107,9 @@ Roughly in the order I would worry about them:
 
   - a request with neither header. That is curl or a script, and what stops those
     is `requireAdmin`; a browser too old to send either is not protected.
+  - another app on the dashboard's own scheme, host and port, as when
+    `RW_BASE_PATH` mounts relwatch beside others. To a browser its pages are the
+    same origin. Give relwatch a hostname of its own if you don't trust them.
   - DNS rebinding over plain http, where the attacker's name resolves to relwatch
     and so `Origin` and `Host` agree. A proxy that only answers to its own
     hostnames stops it.
