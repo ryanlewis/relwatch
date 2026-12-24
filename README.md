@@ -140,7 +140,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_BASE_PATH` | *(root)* | Sub-path when mounted behind a reverse proxy, e.g. `/releases` |
 | `RW_ADMIN_EMAILS` | *(empty)* | Comma-separated. **Empty means nobody is an admin** |
 | `RW_DASHBOARD_URL` | *(none)* | Absolute URL, for the digest's links. Its scheme and host are also accepted as the dashboard's own when a proxy rewrites `Host` — see [Deployment](#deployment) |
-| `RW_TZ` | `Europe/London` | Governs cron schedules and the dashboard's day buckets |
+| `RW_TZ` | `Europe/London` | Governs cron schedules, the dashboard's day buckets and the digest's date |
 | `RW_POLL_CRON` | `0 */6 * * *` | Quote it in a systemd unit — see below |
 | `RW_DIGEST_CRON` | `0 8 * * *` | In `RW_TZ` |
 | `RW_BACKEND` | `openai-responses` | `anthropic`, or `stub` for offline |

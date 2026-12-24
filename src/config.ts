@@ -174,7 +174,7 @@ export const USER_AGENT =
 // No default: the digest has nowhere to go until an operator names their hub, and
 // a placeholder host would turn "unconfigured" into a connection error at 08:00
 // rather than at startup.
-export const HUBBUB_BASE = process.env.RW_HUBBUB_BASE ?? "";
+export const HUBBUB_BASE = (process.env.RW_HUBBUB_BASE ?? "").replace(/\/+$/, "");
 // The hubbub API key, expected 0600. Read at call time rather than at boot, so a
 // rotated key doesn't need a service restart.
 export const HUBBUB_KEY_FILE = expandHome(

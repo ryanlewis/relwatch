@@ -476,12 +476,20 @@ export function dayKey(iso: string | null, fallback: string): string {
   return Number.isNaN(ms) ? "" : dayFormat.format(new Date(ms));
 }
 
+/** The day it is now in the service timezone, as a `dayKey`. */
+export function todayKey(now = Date.now()): string {
+  return dayFormat.format(new Date(now));
+}
+
 /** "today" / "yesterday" while that's still the useful frame, ISO after. */
 export function dayLabel(key: string, now = Date.now()): string {
   if (key === "") return "undated";
-  if (key === dayFormat.format(new Date(now))) return "today";
-  if (key === dayFormat.format(new Date(now - 86_400_000))) return "yesterday";
-  return key;
+  const today = todayKey(now);
+  if (key === today) return "today";
+  // Counted back on the calendar, where every day is 24 hours long. Counted back
+  // from `now`, a day the clocks change on is skipped or named twice.
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
+  return key === yesterday ? "yesterday" : key;
 }
 
 /** "3 hours ago" — relative where it helps, absolute once it doesn't. */

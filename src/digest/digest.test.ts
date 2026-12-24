@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Store, type ReleaseWithApp, type Verdict } from "../db.js";
+import { evalWithEnv } from "../test-eval.js";
 import { clampBytes } from "../text.js";
 import { checkQuiet, runDigest } from "./index.js";
 import { renderDigest } from "./render.js";
@@ -396,6 +397,29 @@ describe("renderDigest", () => {
     const digest = renderDigest([release()], { now: new Date("2026-07-26T08:00:00Z") });
     expect(digest.html).toContain("2026-07-26");
   });
+
+  test("dates itself in RW_TZ, not in UTC", () => {
+    // 08:00 in Auckland, when the digest goes out, is still the day before in UTC.
+    const code = `
+      import { renderDigest } from "./digest/render.ts";
+      const { html } = renderDigest([], { now: new Date("2026-07-25T20:00:00Z") });
+      console.log(html.match(/2026-\\d\\d-\\d\\d/g).join());
+    `;
+    const dates = evalWithEnv({ RW_TZ: "Pacific/Auckland" }, code).split(",");
+    expect(new Set(dates)).toEqual(new Set(["2026-07-26"]));
+  });
+
+  test("the text part names a release the way the HTML does", () => {
+    const { message, html } = renderDigest([
+      release({ app_name: "Tagged", tag: "v2", title: "Second" }),
+      release({ app_name: "Titled", tag: null, title: "Spring release" }),
+      release({ app_name: "Bare", tag: null, title: null }),
+    ]);
+    expect(message).toContain("- Tagged v2\n");
+    expect(message).toContain("- Titled Spring release\n");
+    expect(message).toContain("- Bare (untitled)\n");
+    for (const name of ["v2", "Spring release", "(untitled)"]) expect(html).toContain(`>${name}<`);
+  });
 });
 
 // --- notify ----------------------------------------------------------------
@@ -480,6 +504,23 @@ describe("notify", () => {
     expect(result.ok).toBe(false);
     expect(result.status).toBe(403);
     expect(result.error).toContain("channel not permitted");
+  });
+
+  test("does not cut an error body in the middle of an emoji", async () => {
+    stubHubbub(() => ({ status: 500, text: `${"x".repeat(299)}\u{1F680}` }));
+    const result = await notify({ title: "t", message: "m" }, { key: KEY, base: BASE });
+    expect(result.error).toBe(`Hubbub 500: ${"x".repeat(299)}`);
+  });
+
+  test("RW_HUBBUB_BASE may end in a slash, as RW_DASHBOARD_URL may", () => {
+    const code = `
+      import { notify } from "./digest/send.ts";
+      globalThis.fetch = async (url) => (console.log(url), new Response(null, { status: 202 }));
+      await notify({ title: "t", message: "m" }, { key: "k" });
+    `;
+    expect(evalWithEnv({ RW_HUBBUB_BASE: "https://notify.test/hub/" }, code)).toBe(
+      "https://notify.test/hub/v1/notify",
+    );
   });
 
   test("reports a transport failure without throwing", async () => {
