@@ -81,9 +81,9 @@ export function refuseCrossSite(req: Request, dashboardUrl = DASHBOARD_URL): Res
   if (origin === null || isOwnOrigin(origin, req, dashboardUrl)) return null;
   return new Response(
     "refused: this request's Origin is not an address relwatch knows as its own\n\n" +
-      "If you sent it from the dashboard, a proxy is probably changing the Host header.\n" +
-      "Have it pass on the browser's Host, port included, or send X-Forwarded-Host, or\n" +
-      "set RW_DASHBOARD_URL to the address you open the dashboard at.\n",
+      "If you sent it from the dashboard, a proxy is probably hiding the address you used.\n" +
+      "Set RW_DASHBOARD_URL to that address, or have the proxy pass on the browser's Host,\n" +
+      "port included, or X-Forwarded-Host, and X-Forwarded-Proto if you use https.\n",
     { status: 403 },
   );
 }
@@ -92,23 +92,28 @@ export function refuseCrossSite(req: Request, dashboardUrl = DASHBOARD_URL): Res
  * Whether `origin` is an address the dashboard is reached at: the Host we were
  * sent, the one a proxy says it replaced, or the one the operator configured.
  *
- * The two headers can be believed for this question only. A page can't set Host,
- * and X-Forwarded-Host from another site needs a CORS preflight, which nothing
- * here grants. Anyone who can forge them can as easily leave Origin off.
+ * The forwarded headers and Host can be believed for this question only. A page
+ * can't set Host, and the others need a CORS preflight, which nothing here
+ * grants. Anyone who can forge them can as easily leave Origin off.
+ *
+ * The scheme counts: another app may hold the same hostname on the other one.
+ * Unless a proxy says otherwise it is http, because over https a current browser
+ * sends `Sec-Fetch-Site` and never gets this far.
  *
  * `null` is never ours. It is what a sandboxed frame sends, and any site can put
  * its form in one.
  */
 function isOwnOrigin(origin: string, req: Request, dashboardUrl: string): boolean {
-  if (!URL.canParse(origin)) return false;
-  const { protocol, host } = new URL(origin);
-  if (host === "") return false;
-  // Each proxy in a chain appends, so the browser's own Host is the first.
-  const forwarded = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
-  // Read under the Origin's scheme, so a default port that is spelt out in one
-  // and left off the other still compares equal.
-  const own = [req.headers.get("host"), forwarded].map((h) => (h ? `${protocol}//${h}` : ""));
-  return [...own, dashboardUrl].some((u) => URL.canParse(u) && new URL(u).host === host);
+  // An address with no web origin, such as a mistyped setting, also reads "null".
+  if (origin === "null") return false;
+  // Each proxy in a chain appends, so what the browser used comes first.
+  const first = (name: string): string => req.headers.get(name)?.split(",")[0]?.trim() ?? "";
+  const scheme = first("x-forwarded-proto") || "http";
+  return [
+    `${scheme}://${first("host")}`,
+    `${scheme}://${first("x-forwarded-host")}`,
+    dashboardUrl,
+  ].some((own) => URL.canParse(own) && new URL(own).origin === origin);
 }
 
 /** Absolute path within this app, honouring the sub-path it is mounted at. */

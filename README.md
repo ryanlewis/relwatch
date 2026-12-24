@@ -139,7 +139,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_HOST` | `0.0.0.0` | Set `127.0.0.1` when the reverse proxy runs on the same host, so nothing can reach relwatch around it and forge the admin header |
 | `RW_BASE_PATH` | *(root)* | Sub-path when mounted behind a reverse proxy, e.g. `/releases` |
 | `RW_ADMIN_EMAILS` | *(empty)* | Comma-separated. **Empty means nobody is an admin** |
-| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, for the digest's links. Its host is also accepted as the dashboard's own when a proxy rewrites `Host` — see [Deployment](#deployment) |
+| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, for the digest's links. Its scheme and host are also accepted as the dashboard's own when a proxy rewrites `Host` — see [Deployment](#deployment) |
 | `RW_TZ` | `Europe/London` | Governs cron schedules and the dashboard's day buckets |
 | `RW_POLL_CRON` | `0 */6 * * *` | Quote it in a systemd unit — see below |
 | `RW_DIGEST_CRON` | `0 8 * * *` | In `RW_TZ` |
@@ -388,7 +388,8 @@ browser's `Host`, port included, or send `X-Forwarded-Host`; otherwise set
 answers `403`, because relwatch can't tell its own pages from another site's.
 nginx's `proxy_pass` rewrites `Host` unless told not to. Over https, current
 browsers say themselves whether a request came from another site, so what the
-proxy does to `Host` doesn't matter.
+proxy does to `Host` doesn't matter. One from before 2023 may not, and then
+needs `X-Forwarded-Proto` or `RW_DASHBOARD_URL` as well.
 
 Files relwatch expects on the host, all `0600`:
 

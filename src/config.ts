@@ -133,7 +133,7 @@ export const BASE_PATH = normaliseBasePath(process.env.RW_BASE_PATH ?? "");
  * Unset means the digest simply omits its dashboard links rather than emitting a
  * broken one.
  *
- * Its host is also one that `refuseCrossSite` in web/auth.ts accepts a mutation
+ * Its origin is also one that `refuseCrossSite` in web/auth.ts accepts a mutation
  * from, for a proxy that rewrites Host and doesn't forward the original.
  */
 export const DASHBOARD_URL = (process.env.RW_DASHBOARD_URL ?? "").replace(/\/+$/, "");

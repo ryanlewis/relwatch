@@ -57,6 +57,11 @@ const REFUSED: readonly (readonly [why: string, headers: Headers])[] = [
   ["a sibling over plain http", { origin: `http://blog.${HOST}` }],
   ["a host ours is a prefix of", { origin: `http://${HOST}.evil.example` }],
   ["another port on our host", { origin: `http://${HOST}:8080` }],
+  // `Referrer-Policy: unsafe-url` keeps the Origin on a post from https to http.
+  ["https on our host, when we are http", { origin: `https://${HOST}` }],
+  ["http on our host, when we are https", {
+    origin: `http://${HOST}`, "x-forwarded-proto": "https",
+  }],
   ["a sandboxed frame", { origin: "null" }],
   ["an unreadable Origin", { origin: "relwatch.test" }],
   ["another site, behind a proxy", { origin: EVIL, "x-forwarded-host": HOST }],
@@ -80,7 +85,13 @@ const ALLOWED: readonly (readonly [why: string, headers: Headers])[] = [
     origin: `http://${HOST}`, host: "127.0.0.1:8000", "x-forwarded-host": HOST,
   }],
   ["a chain of proxies", {
-    origin: `http://${HOST}`, host: "127.0.0.1:8000", "x-forwarded-host": `${HOST}, inner.test`,
+    origin: `https://${HOST}`,
+    host: "127.0.0.1:8000",
+    "x-forwarded-host": `${HOST}, inner.test`,
+    "x-forwarded-proto": "https, http",
+  }],
+  ["https, from a browser too old for Sec-Fetch-Site", {
+    origin: `https://${HOST}`, "x-forwarded-proto": "https",
   }],
 ];
 
@@ -182,12 +193,13 @@ describe("RW_DASHBOARD_URL", () => {
   test("names an address of ours the proxy hides", () => {
     const own = "http://relwatch.test:8080/releases";
     expect(refuseCrossSite(rewritten("http://relwatch.test:8080"), own)).toBeNull();
+    expect(refuseCrossSite(rewritten("https://relwatch.test:8080"), own)?.status).toBe(403);
     expect(refuseCrossSite(rewritten("http://evil.example"), own)?.status).toBe(403);
     expect(refuseCrossSite(rewritten("null"), own)?.status).toBe(403);
   });
 
   test.each(["", "relwatch.test", "relwatch.test:8080", "/releases"])(
-    "%j, which has no host to compare, allows nothing",
+    "%j, which is not an address, allows nothing",
     (own) => {
       expect(refuseCrossSite(rewritten("http://relwatch.test"), own)?.status).toBe(403);
       expect(refuseCrossSite(rewritten("null"), own)?.status).toBe(403);

@@ -101,9 +101,9 @@ Roughly in the order I would worry about them:
   to every request the admin's browser sends, whichever page sent it. So anything
   but a `GET` or `HEAD` is refused unless the browser's `Sec-Fetch-Site` says it
   came from the dashboard itself. A browser that sends no such header, as over
-  plain http, has to send an `Origin` whose host is the request's `Host`, its
-  `X-Forwarded-Host`, or that of `RW_DASHBOARD_URL`. A way for a page on another
-  origin to get past that is a finding. It does not cover:
+  plain http, has to send an `Origin` that matches the request's `Host`, its
+  `X-Forwarded-Host`, or `RW_DASHBOARD_URL`, scheme and port included. A way for
+  a page on another origin to get past that is a finding. It does not cover:
 
   - a request with neither header. That is curl or a script, and what stops those
     is `requireAdmin`; a browser too old to send either is not protected.
