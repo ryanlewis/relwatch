@@ -8,6 +8,13 @@
 // to the next one and search the rest of the feed again, which made 200 KB of
 // `<` take half a minute. Here a token that never ends is an error at once, so
 // everything is read once, and nothing the parser gets has one in it.
+// Tags that would slow the parser itself are refused here too.
+
+// The parser goes over an element's attributes again for each run of text in
+// it, and over its name for each child, so either in bulk multiplies the cost of
+// the rest. Real feeds stay under 10 attributes and 20 characters.
+const MAX_ATTRIBUTES = 100;
+const MAX_NAME_CHARS = 200;
 
 export interface Token {
   kind: "text" | "cdata" | "open" | "close" | "empty" | "pi" | "doctype" | "comment";
@@ -46,7 +53,22 @@ function pastDoctype(xml: string, from: number): number {
   throw new Error("DOCTYPE never ends");
 }
 
-/** Split XML the way the parser does. Throws on a token that never ends. */
+function checkTag(source: string, name: string): void {
+  if (name.length > MAX_NAME_CHARS) {
+    throw new Error(`element name too long: ${name.length} characters, limit ${MAX_NAME_CHARS}`);
+  }
+  // Counted by what the parser looks for, quoted or not: it finds attributes
+  // inside a quoted string that has no name of its own.
+  const attributes = source.match(/=\s*["']/g)?.length ?? 0;
+  if (attributes > MAX_ATTRIBUTES) {
+    throw new Error(`too many attributes on <${name}>: ${attributes}, limit ${MAX_ATTRIBUTES}`);
+  }
+}
+
+/**
+ * Split XML the way the parser does. Throws on a token that never ends, and on
+ * a tag that would make the parser slow.
+ */
 export function* tokens(xml: string): Generator<Token> {
   let i = 0;
   while (i < xml.length) {
@@ -78,6 +100,7 @@ export function* tokens(xml: string): Generator<Token> {
       const inner = xml.slice(start + 1, i - 1);
       kind = inner.endsWith("/") ? "empty" : "open";
       name = /^\S*/.exec(kind === "empty" ? inner.slice(0, -1) : inner)![0];
+      checkTag(inner, name);
     }
     yield { kind, source: xml.slice(start, i), name };
   }

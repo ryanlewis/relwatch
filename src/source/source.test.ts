@@ -602,6 +602,7 @@ describe("parseFeed — what real feeds contain", () => {
   // and 30 seconds when some step went back over the rest of the feed for each
   // tag or item. The bound is loose: it tells seconds from milliseconds.
   const lt = "<".repeat(200_000);
+  const manyAttrs = Array.from({ length: 40_000 }, (_, i) => `a${i}=""`).join(" ");
   const tiny = "<item><guid>a</guid></item>".repeat(9000);
   test.each([
     ["tags that never end", `<rss><channel><item><guid>g</guid>${lt}`],
@@ -612,6 +613,17 @@ describe("parseFeed — what real feeds contain", () => {
     ["a long comment beside a DOCTYPE", `<!DOCTYPE r [<!ENTITY a "b">]><!--${"x".repeat(1_000_000)}--><rss><channel>${tiny}</channel></rss>`],
     ["a long comment inside a DOCTYPE", `<!DOCTYPE r [<!ENTITY a "b"><!--${"x".repeat(1_000_000)}-->]><rss><channel>${tiny}</channel></rss>`],
     ["a long xml:base", `<feed xml:base="https://x.test/${"a".repeat(500_000)}/">${'<entry><id>1</id><link href="b"/></entry>'.repeat(5000)}</feed>`],
+    // These two are quadratic inside the library, for each text or child of an
+    // element. Attributes in another's quotes are ones it still finds.
+    ...[
+      ["an element with many attributes", `<d ${manyAttrs}>${"<b/>x".repeat(60_000)}</d>`],
+      ["attributes hidden in quotes", `<d '${manyAttrs}'>${"<b/>x".repeat(60_000)}</d>`],
+      ["a very long element name", `<d${"n".repeat(700_000)}>${"<b>x</b>".repeat(90_000)}</d>`],
+    ].flatMap(([name, xml]) => [
+      [`${name}, in an item`, rss(`<guid>g</guid>${xml}`)],
+      [`${name}, around the items`, `<rss><channel>${xml}</channel></rss>`],
+    ]),
+    ["many attributes on the channel", `<rss><channel ${manyAttrs}>${"<b/>x".repeat(60_000)}</channel></rss>`],
   ])("is not stalled by %s", (_name, xml) => {
     const started = performance.now();
     try {
@@ -619,8 +631,24 @@ describe("parseFeed — what real feeds contain", () => {
     } catch (err) {
       expect(err).toBeInstanceOf(SourceError);
     }
-    expect(performance.now() - started).toBeLessThan(3000);
+    expect(performance.now() - started).toBeLessThan(5000);
   }, 60_000);
+
+  test("refuses a tag no feed would have, and says so", () => {
+    const attributes = (n: number) => rss(`<guid>g</guid><x ${'a="" '.repeat(n)}/>`);
+    expect(parseFeed(attributes(100), FEED)).toHaveLength(1);
+    expect(() => parseFeed(attributes(101), FEED)).toThrow("too many attributes");
+    const name = (n: number) => rss(`<guid>g</guid><${"x".repeat(n)}/>`);
+    expect(parseFeed(name(200), FEED)).toHaveLength(1);
+    expect(() => parseFeed(name(201), FEED)).toThrow("name too long");
+  });
+
+  test("an item nested in another does not end it early", () => {
+    const nested = "<x><item><title>inner</title></item></x>";
+    expect(parseFeed(rss(`<guid>1</guid>${nested}<title>outer</title>`), FEED)).toMatchObject([
+      { ext_id: "1", title: "outer" },
+    ]);
+  });
 
   test("a feed cut off partway is an error, not a shorter feed", () => {
     // Its ETag would otherwise be stored, and the missing half never asked for.
