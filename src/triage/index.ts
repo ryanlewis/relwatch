@@ -8,6 +8,7 @@
 import pLimit from "p-limit";
 import { LLM_CONCURRENCY, LLM_TIMEOUT_MS, RETRY_ATTEMPTS, RETRY_BASE_DELAY_MS } from "../config.js";
 import type { ReleaseWithApp, Store } from "../db.js";
+import { counted } from "../text.js";
 import type { ReleaseInput, Triage } from "./schema.js";
 
 export interface Provider {
@@ -77,7 +78,7 @@ export function toInput(r: ReleaseWithApp): ReleaseInput {
 }
 
 /**
- * Triage every untriaged release in the store.
+ * Triage the untriaged releases in the store, up to the store's limit for one sweep.
  *
  * A failure is recorded against the release and never propagates: the release
  * renders untriaged ("Not triaged" in the email, a badge on the dashboard)
@@ -85,7 +86,8 @@ export function toInput(r: ReleaseWithApp): ReleaseInput {
  * pick it up again.
  *
  * A gateway that holds us off ends the sweep. Releases not yet attempted are
- * left as they were: they have not failed, so they get no `triage_error`.
+ * left as they were: they have not failed, so they get no `triage_error`. Those,
+ * and any the limit left out, are counted in the log.
  */
 export async function triagePending(
   store: Store,
@@ -98,15 +100,11 @@ export async function triagePending(
   const limit = pLimit(LLM_CONCURRENCY);
   const summary: TriageSummary = { triaged: 0, failed: 0 };
   let heldOff = false;
-  let left = 0;
 
   await Promise.all(
     pending.map((release) =>
       limit(async () => {
-        if (heldOff) {
-          left++;
-          return;
-        }
+        if (heldOff) return;
         try {
           const result = await callWithRetry(provider, toInput(release), opts.retry);
           store.saveTriage(release.id, result);
@@ -122,10 +120,13 @@ export async function triagePending(
     ),
   );
 
+  // What failed is still untriaged too, but it was tried and has its own line.
+  const left = store.countUntriaged() - summary.failed;
   if (left > 0) {
-    console.warn(
-      `[triage] gateway asked for more than ${MAX_RETRY_AFTER_MS / 1000}s; ${left} releases left for the next sweep`,
-    );
+    const why = heldOff
+      ? `gateway asked for more than ${MAX_RETRY_AFTER_MS / 1000}s`
+      : `this sweep took ${pending.length}`;
+    console.warn(`[triage] ${why}; ${counted(left, "release")} left for the next sweep`);
   }
   console.log(
     `[triage] ${summary.triaged} triaged, ${summary.failed} failed via ${provider.name}`,

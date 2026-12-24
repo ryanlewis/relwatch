@@ -324,7 +324,7 @@ describe("triage", () => {
     s.close();
   });
 
-  test("the triage worklist is oldest first, so a backlog past its limit is worked through", () => {
+  test("the triage worklist is oldest first among the untried, so a backlog is worked through", () => {
     const s = freshStore();
     const app = seedApp(s);
     for (const ext_id of ["a", "b", "c"]) s.insertRelease({ app_id: app.id, ext_id });
