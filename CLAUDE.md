@@ -34,7 +34,9 @@ bun test --test-name-pattern "dismiss"
 Coverage thresholds are enforced in `bunfig.toml` (90% line, 90% function), so
 erosion fails `bun test` rather than eroding quietly. `src/test-env.ts` is
 preloaded by the suite; it exists because `src/config.ts` reads `process.env`
-once at import, and `RW_ADMIN_EMAILS` deliberately has no usable default.
+once at import, and `RW_ADMIN_EMAILS` deliberately has no usable default. It
+also keeps the host out of the suite, dropping inherited `RW_*` variables and
+pointing the credential files at paths that cannot exist.
 
 ## Hard rules
 
