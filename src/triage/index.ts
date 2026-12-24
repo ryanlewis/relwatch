@@ -15,19 +15,43 @@ export interface Provider {
   triage(release: ReleaseInput, signal: AbortSignal): Promise<Triage>;
 }
 
+/** The 4xx that are about the moment rather than the request: timeout, conflict, rate limit. */
+const RETRYABLE_4XX: ReadonlySet<number> = new Set([408, 409, 429]);
+
+/**
+ * The longest Retry-After worth waiting out. It bounds one wait, not a sweep,
+ * which can still pay it on every retry of every release. A longer one is not
+ * clipped to this, which would only retry too early, once per release: it ends
+ * the sweep, and the next sweep picks up what is left.
+ */
+const MAX_RETRY_AFTER_MS = 60_000;
+
 /** Carries the HTTP status so the retry policy can tell 429 from 400. */
 export class ProviderError extends Error {
   readonly status: number | undefined;
   readonly retryable: boolean;
+  /** How long the server asked us to wait, when it said. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(message: string, status?: number) {
+  constructor(
+    message: string,
+    status?: number,
+    opts: { retryable?: boolean | undefined; retryAfterMs?: number | undefined } = {},
+  ) {
     super(message);
     this.name = "ProviderError";
     this.status = status;
-    // Retry 5xx and 429 only. A 4xx is our bug — retrying burns quota and
-    // delays the honest failure. No status at all means a transport error,
-    // which is worth one more go.
-    this.retryable = status === undefined || status === 429 || status >= 500;
+    this.retryAfterMs = opts.retryAfterMs;
+    // Any other 4xx is our bug — retrying burns quota and delays the honest
+    // failure. No status usually means a transport error, which is worth
+    // another go; a caller that knows it was something else has to say so.
+    this.retryable =
+      opts.retryable ?? (status === undefined || status >= 500 || RETRYABLE_4XX.has(status));
+  }
+
+  /** The server wants longer than we will wait, so no call made now will help. */
+  get heldOff(): boolean {
+    return this.retryable && (this.retryAfterMs ?? 0) > MAX_RETRY_AFTER_MS;
   }
 }
 
@@ -53,6 +77,9 @@ export function toInput(r: ReleaseWithApp): ReleaseInput {
  * renders untriaged ("Not triaged" in the email, unbadged on the dashboard)
  * rather than being dropped, and `triaged_at` stays NULL so a later sweep can
  * pick it up again.
+ *
+ * A gateway that holds us off ends the sweep. Releases not yet attempted are
+ * left as they were: they have not failed, so they get no `triage_error`.
  */
 export async function triagePending(
   store: Store,
@@ -64,10 +91,16 @@ export async function triagePending(
 
   const limit = pLimit(LLM_CONCURRENCY);
   const summary: TriageSummary = { triaged: 0, failed: 0 };
+  let heldOff = false;
+  let left = 0;
 
   await Promise.all(
     pending.map((release) =>
       limit(async () => {
+        if (heldOff) {
+          left++;
+          return;
+        }
         try {
           const result = await callWithRetry(provider, toInput(release), {
             ...opts.retry,
@@ -79,12 +112,18 @@ export async function triagePending(
           const message = err instanceof Error ? err.message : String(err);
           store.saveTriageError(release.id, message);
           summary.failed++;
+          if (err instanceof ProviderError && err.heldOff) heldOff = true;
           console.error(`[triage] release ${release.id} (${release.app_name}): ${message}`);
         }
       }),
     ),
   );
 
+  if (left > 0) {
+    console.warn(
+      `[triage] gateway asked for more than ${MAX_RETRY_AFTER_MS / 1000}s; ${left} releases left for the next sweep`,
+    );
+  }
   console.log(
     `[triage] ${summary.triaged} triaged, ${summary.failed} failed via ${provider.name}`,
   );
@@ -128,10 +167,13 @@ export async function callWithRetry(
       // The caller gave up (shutdown, cancelled job) — stop immediately rather
       // than burning the remaining attempts against a signal that stays aborted.
       if (outer?.aborted) throw err;
-      if (err instanceof ProviderError && !err.retryable) throw err;
+      if (err instanceof ProviderError && (!err.retryable || err.heldOff)) throw err;
       if (attempt === attempts) break;
 
-      const delay = baseDelay * 2 ** (attempt - 1);
+      // The larger of the two: a `Retry-After: 0` taken at its word would spend
+      // every attempt within milliseconds.
+      const retryAfter = err instanceof ProviderError ? (err.retryAfterMs ?? 0) : 0;
+      const delay = Math.max(retryAfter, baseDelay * 2 ** (attempt - 1));
       // The SDK's own error log is replaced by the provider's `onError`, so
       // this is the only trace of an attempt that failed and was retried: a
       // gateway flapping 5xx behind eventual successes would otherwise be
@@ -141,8 +183,11 @@ export async function callWithRetry(
       console.warn(
         `[triage] ${input.app} ${input.tag}: attempt ${attempt}/${attempts} failed${status}: ${reason}; retrying in ${delay}ms`,
       );
+      const wait = Bun.sleep(delay);
       // oxlint-disable-next-line no-await-in-loop -- backoff is sequential by nature
-      await Bun.sleep(delay);
+      await (outer ? settleBy(wait, outer).catch(() => undefined) : wait);
+      // Given up on mid-wait: report what failed, not that we stopped waiting.
+      if (outer?.aborted) throw err;
     }
   }
 
