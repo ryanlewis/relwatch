@@ -214,7 +214,7 @@ function filed(now: string, hoursAgo: number): string {
   return dayLabel(dayKey(new Date(ms - hoursAgo * 3_600_000).toISOString(), ""), ms);
 }
 
-describe("day sections", () => {
+describe("the days on a page", () => {
   test.each([
     ["Pacific/Auckland", ["2026-07-26", "2026-07-25"]],
     ["America/Los_Angeles", ["2026-07-25", "2026-07-24"]],
@@ -228,11 +228,12 @@ describe("day sections", () => {
       for (const at of ["2026-07-25T12:30:00.000Z", "2026-07-25T06:30:00.000Z"]) {
         store.insertRelease({ app_id: app.id, ext_id: at, tag: at, published_at: at });
       }
-      const now = Date.parse("2026-07-30T09:00:00Z");
+      const now = Date.parse("2026-08-30T09:00:00Z");
       const res = await handle(new Request("http://localhost/?format=md"), { store, now });
-      console.log((await res.text()).match(/^## .*/gm).join());
+      console.log((await res.text()).match(/\\b\\d{4}-\\d\\d-\\d\\d\\b/g).join());
     `;
-    expect(evalWithEnv({ RW_TZ: zone }, code)).toBe(expected.map((d) => `## ${d}`).join());
+    // Each day twice: the section's heading, then the date on its one release.
+    expect(evalWithEnv({ RW_TZ: zone }, code)).toBe(expected.flatMap((d) => [d, d]).join());
   });
 });
 
@@ -423,6 +424,27 @@ describe("GET /healthz", () => {
   });
 });
 
+describe("the footer", () => {
+  test.each([
+    [{}, "polls every 6h · digest daily 08:00"],
+    [
+      { RW_POLL_CRON: "0 */2 * * *", RW_DIGEST_CRON: "30 7 * * 1-5" },
+      "polls on cron 0 */2 * * * · digest on cron 30 7 * * 1-5",
+    ],
+    // What an unquoted value in a systemd unit arrives as. The scheduler runs
+    // the default in its place.
+    [{ RW_POLL_CRON: "0", RW_DIGEST_CRON: "30 7 * * *" }, "polls every 6h · digest on cron 30 7 * * *"],
+  ])("says what the scheduler runs on: %o", (env: Record<string, string>, expected) => {
+    const code = `
+      import { Store } from "./db.ts";
+      import { handle } from "./web/routes.ts";
+      const res = await handle(new Request("http://localhost/"), { store: new Store(":memory:") });
+      console.log((await res.text()).match(/<footer[^>]*>([^<]*)/)[1].trim().replace(/\\s+/g, " "));
+    `;
+    expect(evalWithEnv(env, code)).toBe(`relwatch · ${expected}`);
+  });
+});
+
 describe("GET /", () => {
   test("renders the inbox with verdict, breaking flag and highlights", async () => {
     const { store, appId } = seeded();
@@ -441,7 +463,7 @@ describe("GET /", () => {
     expect(body).toMatch(/<article[^>]* data-verdict="major"\s+data-breaking="1"/);
     expect(body).toContain("First thing");
     expect(body).toContain("Only a title");
-    expect(body).toContain('data-count="inbox">2</span> unread · 1 apps');
+    expect(body).toContain('data-count="inbox">2</span> unread · 1 app ·');
     expect(body).toContain('releases/tag/v0.12.0">v0.12.0</a>');
     // Both cards link to the app, not to a page named after the release's id.
     expect(body.split(`href="${url(`/app/${appId}`)}"`)).toHaveLength(3);

@@ -5,6 +5,7 @@
 // It is not a mock in the test-double sense: the heuristics are crude but real,
 // so `RW_BACKEND=stub bun src/index.ts` on a laptop gives a plausibly-populated
 // dashboard rather than a wall of identical rows.
+import { clampChars } from "../text.js";
 import type { Provider } from "./index.js";
 import type { ReleaseInput, Triage } from "./schema.js";
 
@@ -42,5 +43,5 @@ function bullets(notes: string | null): string[] {
     .map((line) => line.trim())
     .filter((line) => /^[-*]\s+/.test(line))
     .slice(0, 3)
-    .map((line) => line.replace(/^[-*]\s+/, "").slice(0, 120));
+    .map((line) => clampChars(line.replace(/^[-*]\s+/, ""), 120));
 }

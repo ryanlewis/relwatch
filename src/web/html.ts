@@ -506,5 +506,5 @@ export function timeAgo(iso: string | null, now = Date.now()): string {
   if (hours < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   if (days < 14) return `${days}d ago`;
-  return new Date(then).toISOString().slice(0, 10);
+  return dayKey(iso, iso);
 }

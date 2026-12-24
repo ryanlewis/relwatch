@@ -1,6 +1,8 @@
 // Dashboard views. The default is an inbox of news awaiting acknowledgement —
 // neither dismissed nor backfilled. Both stay browsable through per-app history
 // and the "all" filter, because nothing here ever deletes.
+import { Cron } from "croner";
+import { DEFAULT_DIGEST_CRON, DEFAULT_POLL_CRON, DIGEST_CRON, POLL_CRON } from "../config.js";
 import {
   inInbox,
   type App,
@@ -10,6 +12,7 @@ import {
   type Store,
   type Verdict,
 } from "../db.js";
+import { counted } from "../text.js";
 import { url } from "./auth.js";
 import {
   dayKey,
@@ -136,7 +139,7 @@ export function renderApp(view: AppView): string {
       ${app.kind} · <code>${app.ref}</code>${home ? html` · <a href="${home}">homepage</a>` : ""}
     </p>
     <p class="label tally">
-      ${total} release${total === 1 ? "" : "s"} ·
+      ${counted(total, "release")} ·
       <strong data-count="app-inbox">${inbox}</strong> in inbox ·
       <span data-count="app-dismissed">${dismissed}</span> dismissed ·
       ${history} history
@@ -344,7 +347,7 @@ function header(counts: InboxView["counts"], isAdmin: boolean): SafeHtml {
       <h1><a href="${url("/")}">relwatch</a></h1>
       <span class="rule"></span>
       <span class="label">
-        <span data-count="inbox">${counts.inbox}</span> unread · ${counts.apps} apps ·
+        <span data-count="inbox">${counts.inbox}</span> unread · ${counted(counts.apps, "app")} ·
         <a href="${url("/roster")}">roster</a>
         ${isAdmin ? "" : html` · <a href="/__exe.dev/login">sign in</a>`}
       </span>
@@ -504,6 +507,22 @@ function verdictBadge(r: ReleaseWithApp): SafeHtml {
 
 function footer(): SafeHtml {
   return html`<footer class="foot">
-    relwatch · polls every 6h · digest daily 08:00
+    relwatch · ${runs("polls", POLL_CRON, DEFAULT_POLL_CRON, "every 6h")} ·
+    ${runs("digest", DIGEST_CRON, DEFAULT_DIGEST_CRON, "daily 08:00")}
   </footer>`;
+}
+
+/**
+ * When a job runs, in words for the default and as the pattern for anything
+ * else. A pattern croner refuses gets the words: the scheduler runs the default
+ * in its place.
+ */
+function runs(job: string, pattern: string, standard: string, words: string): string {
+  let inForce = pattern;
+  try {
+    new Cron(pattern, { paused: true }).stop();
+  } catch {
+    inForce = standard;
+  }
+  return `${job} ${inForce === standard ? words : `on cron ${pattern}`}`;
 }

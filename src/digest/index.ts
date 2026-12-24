@@ -1,5 +1,6 @@
 // The digest job. Query, render, send, mark.
 import type { Store } from "../db.js";
+import { counted } from "../text.js";
 import { renderDigest } from "./render.js";
 import { alert, sendDigest, type SendResult } from "./send.js";
 
@@ -49,7 +50,7 @@ export async function runDigest(store: Store, opts: DigestOptions = {}): Promise
     // so a dead ntfy channel can't take the digest job down with it.
     const alerted = await alert(
       "relwatch: digest failed",
-      `${result.error ?? "unknown error"} — ${releases.length} releases roll into tomorrow.`,
+      `${result.error ?? "unknown error"} — ${counted(releases.length, "release")} will roll into tomorrow.`,
       opts,
     );
     if (!alerted.ok) console.error(`[digest] alert failed too: ${alerted.error ?? "unknown"}`);

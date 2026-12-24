@@ -151,8 +151,11 @@ export const ADMIN_EMAILS: readonly string[] = (process.env.RW_ADMIN_EMAILS ?? "
   .filter((s) => s.length > 0);
 
 // --- Scheduling ------------------------------------------------------------
-export const POLL_CRON = process.env.RW_POLL_CRON ?? "0 */6 * * *";
-export const DIGEST_CRON = process.env.RW_DIGEST_CRON ?? "0 8 * * *";
+/** Also what a pattern croner refuses falls back to, so the service still runs. */
+export const DEFAULT_POLL_CRON = "0 */6 * * *";
+export const DEFAULT_DIGEST_CRON = "0 8 * * *";
+export const POLL_CRON = process.env.RW_POLL_CRON ?? DEFAULT_POLL_CRON;
+export const DIGEST_CRON = process.env.RW_DIGEST_CRON ?? DEFAULT_DIGEST_CRON;
 export const TZ = process.env.RW_TZ ?? "Europe/London";
 
 // --- Sources ---------------------------------------------------------------
