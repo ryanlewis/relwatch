@@ -94,16 +94,25 @@ function FakeFormData(form: PageForm): [string, string][] {
   return form.fields;
 }
 
+interface ScriptedPage {
+  /** Dismiss one release through its own form. */
+  dismiss: (id: number) => Promise<void>;
+  dismissAll: () => Promise<void>;
+  /** The dismiss-all button's number, or null once the script has removed it. */
+  button: () => string | null;
+  /** The releases whose cards are on screen, and those shown as dismissed. */
+  cards: () => string[];
+  dismissed: () => string[];
+  /** The text of a `data-count` element. */
+  count: (name: string) => string | undefined;
+}
+
 /**
- * Run the page's inline script against the least DOM it needs, submit single
- * dismissals through it, and report the button after each: its number, or null
- * once the script has removed it.
+ * The rendered page with its inline script running, on the least DOM it needs.
+ * Cards are found by running the script's own selectors over the page's HTML,
+ * so a selector and the markup it relies on are tested against each other.
  */
-async function buttonAfter(
-  store: Store,
-  path: string,
-  dismissals: readonly number[],
-): Promise<(string | null)[]> {
+async function openPage(store: Store, path: string): Promise<ScriptedPage> {
   const { text, forms, count } = await loadPage(store, path);
   const script = /<script>([\s\S]*?)<\/script>/.exec(text)?.[1] ?? "";
 
@@ -128,20 +137,57 @@ async function buttonAfter(
   let bulk = fakes.find((f) => f.dataset["dismissAll"] !== undefined) ?? null;
   const button = { textContent: count, closest: () => bulk };
 
+  const idsMatching = (selector: string): string[] => {
+    const ids: string[] = [];
+    new HTMLRewriter()
+      .on(selector, { element: (el) => void ids.push(el.getAttribute("id") ?? "") })
+      .transform(text);
+    return ids;
+  };
+  const wasDismissed = new Set(idsMatching("article.release.dismissed"));
+  const cards = new Map(
+    idsMatching("article.release").map((id) => {
+      const classes = new Set(wasDismissed.has(id) ? ["dismissed"] : []);
+      const card = {
+        classList: {
+          contains: (name: string) => classes.has(name),
+          add: (name: string) => void classes.add(name),
+        },
+        querySelector: () => null,
+        closest: () => null,
+        remove: () => void cards.delete(id),
+      };
+      return [id, card] as const;
+    }),
+  );
+  const cardsMatching = (selector: string): unknown[] =>
+    idsMatching(selector).flatMap((id) => cards.get(id) ?? []);
+
+  const counts = new Map(
+    [...text.matchAll(/data-count="([^"]*)">([^<]*)</g)].map(([, name = "", value = ""]) => [
+      name,
+      { textContent: value },
+    ]),
+  );
+
   let onSubmit: ((ev: unknown) => void) | undefined;
   const main = {
-    dataset: { showsDismissed: "0" },
+    dataset: { showsDismissed: /data-shows-dismissed="(\d)"/.exec(text)?.[1] },
     addEventListener: (_: string, fn: (ev: unknown) => void) => {
       onSubmit = fn;
     },
     querySelector: (sel: string) => (sel === "form[data-dismiss-all]" ? bulk : null),
-    querySelectorAll: () => [],
+    querySelectorAll: cardsMatching,
   };
   const document = {
-    querySelector: () => main,
-    querySelectorAll: (sel: string) =>
-      sel === "[data-dismiss-all-count]" && bulk ? [button] : [],
-    getElementById: () => null,
+    createElement: () => ({}),
+    querySelector: (sel: string) => (sel === "main" ? main : (cardsMatching(sel)[0] ?? null)),
+    querySelectorAll: (sel: string) => {
+      if (sel === "[data-dismiss-all-count]") return bulk ? [button] : [];
+      const name = /^\[data-count="(.*)"\]$/.exec(sel)?.[1];
+      return name === undefined ? cardsMatching(sel) : [counts.get(name)].filter(Boolean);
+    },
+    getElementById: (id: string) => cards.get(id) ?? null,
   };
   const fetchPage = (
     action: string,
@@ -150,24 +196,53 @@ async function buttonAfter(
     init.body
       ? post(store, action, init.body.toString(), { ...FORM, ...init.headers })
       : post(store, action, undefined, init.headers);
+  const window = {
+    fetch: fetchPage,
+    setTimeout: (fn: () => void) => fn(),
+    location: { reload: () => {} },
+  };
   // oxlint-disable-next-line no-implied-eval -- our own script, from our own page
   new Function("document", "window", "HTMLFormElement", "FormData", "fetch", script)(
     document,
-    { fetch: fetchPage },
+    window,
     FakeForm,
     FakeFormData,
     fetchPage,
   );
 
-  const seen: (string | null)[] = [];
-  for (const id of dismissals) {
-    const target = fakes.find((f) => f.dataset["dismiss"] === String(id));
-    if (!target) throw new Error(`no dismiss form for ${id} on ${path}`);
+  const submit = async (what: string, target: FakeForm | undefined): Promise<void> => {
+    if (!target) throw new Error(`no form for ${what} on ${path}`);
     onSubmit?.({ target, preventDefault: () => {} });
     await Bun.sleep(5);
     // The script's fallback for a failed fetch; here it would hide the failure.
     expect(target.submitted).toBe(false);
-    seen.push(bulk ? button.textContent : null);
+  };
+  return {
+    dismiss: (id) =>
+      submit(
+        `release ${id}`,
+        fakes.find((f) => f.dataset["dismiss"] === String(id)),
+      ),
+    dismissAll: () => submit("dismiss-all", bulk ?? undefined),
+    button: () => (bulk ? button.textContent : null),
+    cards: () => [...cards.keys()],
+    dismissed: () =>
+      [...cards].filter(([, c]) => c.classList.contains("dismissed")).map(([id]) => id),
+    count: (name) => counts.get(name)?.textContent,
+  };
+}
+
+/** The button's number after each of these single dismissals. */
+async function buttonAfter(
+  store: Store,
+  path: string,
+  dismissals: readonly number[],
+): Promise<(string | null)[]> {
+  const page = await openPage(store, path);
+  const seen: (string | null)[] = [];
+  for (const id of dismissals) {
+    await page.dismiss(id);
+    seen.push(page.button());
   }
   return seen;
 }
@@ -321,6 +396,42 @@ describe("the dismiss-all count after single dismissals", () => {
     expect(await buttonAfter(store, `/app/${b}`, ids)).toEqual(["2", "1", null]);
     store.close();
   });
+});
+
+describe("what the script marks on Dismiss all", () => {
+  test("history on an app page stays as the store leaves it", async () => {
+    const { store, a } = fourReleases();
+    const old = store.insertRelease({ app_id: a, ext_id: "old", backfilled: true })!;
+    const news = idOf(store, "a1");
+
+    const page = await openPage(store, `/app/${a}`);
+    await page.dismissAll();
+
+    expect(page.dismissed()).toEqual([`release-${news}`]);
+    expect(page.cards()).toContain(`release-${old.id}`);
+    expect(store.getRelease(old.id)?.dismissed_at).toBeNull();
+    store.close();
+  });
+
+  test("the inbox still empties", async () => {
+    const { store } = fourReleases();
+    const page = await openPage(store, "/");
+    await page.dismissAll();
+    expect(page.cards()).toEqual([]);
+    store.close();
+  });
+});
+
+test("the cap notice counts the cards still listed as they are dismissed", async () => {
+  const store = new Store(":memory:");
+  const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" }).id;
+  for (let i = 0; i <= INBOX_LIMIT; i++) store.insertRelease({ app_id: app, ext_id: `r${i}` });
+
+  const page = await openPage(store, "/");
+  expect(page.count("shown")).toBe(String(INBOX_LIMIT));
+  await page.dismiss(idOf(store, `r${INBOX_LIMIT}`));
+  expect(page.count("shown")).toBe(String(INBOX_LIMIT - 1));
+  store.close();
 });
 
 describe("an app with more in its inbox than its page lists", () => {

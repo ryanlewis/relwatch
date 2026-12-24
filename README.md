@@ -253,7 +253,8 @@ Two things worth knowing before you parse it:
   `highlights`; `url` is where the original lives.
 - **The lists are capped** at 300 releases for the inbox and 200 for an app's
   history. JSON reports `limit` and `limit_reached`; markdown says so in the
-  body. Hitting the cap is not silent in either.
+  body, and the page above its list. Hitting the cap is not silent in any of
+  them. An app's tallies count everything recorded, past the cap.
 
 The JSON gives each release the three states by name rather than leaving them
 to be re-derived — `in_inbox`, `backfilled`, and the `dismissed_at` /

@@ -4,6 +4,7 @@
 import {
   inInbox,
   type App,
+  type AppTallies,
   type InboxScope,
   type ReleaseWithApp,
   type Store,
@@ -28,6 +29,16 @@ const VERDICTS: Verdict[] = ["major", "interesting", "maintenance"];
 // rows cannot otherwise tell a full page from a complete answer.
 export const INBOX_LIMIT = 300;
 export const APP_HISTORY_LIMIT = 200;
+
+/**
+ * Whether the list ran into its cap. The exact overflow isn't known without a
+ * second count, so this says "there may be more" rather than inventing a
+ * number — but it does say it, because a caller seeing exactly `limit` rows
+ * has no other way to tell a full page from a complete answer.
+ */
+export function limitReached(count: number, limit: number | undefined): boolean {
+  return limit !== undefined && count >= limit;
+}
 
 export interface InboxView {
   releases: ReleaseWithApp[];
@@ -54,7 +65,14 @@ export function renderInbox(view: InboxView): string {
 
   const body = html`
     ${header(view.counts, isAdmin)}
-    ${filters(verdict, all)}
+    ${filters(verdict, all, appId)}
+    ${limitReached(releases.length, view.limit)
+      ? capNotice(
+          releases.length,
+          "list",
+          html` Narrow with <code>?app=</code> or <code>?verdict=</code>.`,
+        )
+      : ""}
     ${releases.length === 0
       ? empty(
           all ? "Nothing here yet" : "Inbox zero",
@@ -87,8 +105,8 @@ export interface AppView {
   releases: ReleaseWithApp[];
   isAdmin: boolean;
   counts: InboxView["counts"];
-  /** This app's inbox, uncapped; see InboxView. */
-  inboxCount: number;
+  /** From the store, not `releases`, which stops at the row cap. */
+  tallies: AppTallies;
   /** Hide dismissed releases on this page. */
   hideDismissed?: boolean;
   /** The row cap the history was fetched under. */
@@ -97,16 +115,15 @@ export interface AppView {
 }
 
 export function renderApp(view: AppView): string {
-  const { app, releases, isAdmin, hideDismissed, inboxCount } = view;
+  const { app, isAdmin, hideDismissed } = view;
   const home = safeUrl(app.homepage);
 
   // Two independent axes, which is why both get their own label on each card:
   // dismissed-or-not (was it acknowledged) and backfilled-or-not (is it history
   // that will never be emailed). The inbox is what neither applies to — the
   // tallies overlap by design, so each is counted directly rather than derived.
-  const dismissed = releases.filter((r) => r.dismissed_at !== null).length;
-  const history = releases.filter((r) => r.backfilled).length;
-  const shown = hideDismissed ? releases.filter(inInbox) : releases;
+  const { total, inbox, dismissed, history } = view.tallies;
+  const shown = shownHistory(view);
 
   const appUrl = url(`/app/${app.id}`);
 
@@ -119,8 +136,8 @@ export function renderApp(view: AppView): string {
       ${app.kind} · <code>${app.ref}</code>${home ? html` · <a href="${home}">homepage</a>` : ""}
     </p>
     <p class="label tally">
-      ${releases.length} release${releases.length === 1 ? "" : "s"} ·
-      <strong data-count="app-inbox">${inboxCount}</strong> in inbox ·
+      ${total} release${total === 1 ? "" : "s"} ·
+      <strong data-count="app-inbox">${inbox}</strong> in inbox ·
       <span data-count="app-dismissed">${dismissed}</span> dismissed ·
       ${history} history
     </p>
@@ -129,7 +146,7 @@ export function renderApp(view: AppView): string {
         ${filterLink("Show all", appUrl, hideDismissed !== true)}
         ${filterLink("Inbox only", `${appUrl}?hide=1`, hideDismissed === true)}
       </span>
-      ${isAdmin && inboxCount > 0
+      ${isAdmin && inbox > 0
         ? html`<form
             class="inline"
             method="post"
@@ -138,15 +155,16 @@ export function renderApp(view: AppView): string {
           >
             ${scopeFields({ appId: app.id })}
             <button class="danger" type="submit">
-              Dismiss all <span data-dismiss-all-count>${inboxCount}</span> in ${app.name}
+              Dismiss all <span data-dismiss-all-count>${inbox}</span> in ${app.name}
             </button>
           </form>`
         : ""}
     </nav>
+    ${historyCapped(view) ? capNotice(shown.length, "history") : ""}
     ${shown.length === 0
-      ? releases.length === 0
+      ? total === 0
         ? empty("No releases", "Nothing recorded for this app yet.")
-        : inboxCount > 0
+        : inbox > 0
           ? empty("Not listed", olderInInbox(view))
           : empty("Inbox zero", "Nothing left in the inbox for this app.")
       : byDay(shown).map(({ key, items }) =>
@@ -165,10 +183,27 @@ export function renderApp(view: AppView): string {
   return layout({ title: `${app.name} — relwatch`, body, showsDismissed: !hideDismissed });
 }
 
+/** The rows the app page lists, out of those it read. */
+export function shownHistory({ releases, hideDismissed }: AppView): ReleaseWithApp[] {
+  return hideDismissed ? releases.filter(inInbox) : releases;
+}
+
+/**
+ * Whether the app page has to say its list was cut short. Under `?hide=1` the
+ * cap may only have cost releases the page wasn't going to list, and an empty
+ * list has its own message: `olderInInbox`, or a true inbox zero.
+ */
+export function historyCapped(view: AppView): boolean {
+  if (!limitReached(view.releases.length, view.limit)) return false;
+  if (!view.hideDismissed) return true;
+  const shown = shownHistory(view).length;
+  return shown > 0 && shown < view.tallies.inbox;
+}
+
 /** For `?hide=1` when the whole inbox is older than the rows the page reads:
  * an empty list there is not an empty inbox. */
-export function olderInInbox({ inboxCount, releases }: AppView): string {
-  return `${inboxCount} in the inbox, older than the ${releases.length} releases this page reads.`;
+export function olderInInbox({ tallies, releases }: AppView): string {
+  return `${tallies.inbox} in the inbox, older than the ${releases.length} releases this page reads.`;
 }
 
 export interface RosterView {
@@ -279,12 +314,12 @@ export function buildAppView(
   if (!app) return null;
   return {
     app,
-    // Always fetch everything: the view reports counts across all three
-    // states, and `hideDismissed` only decides what is rendered.
+    // Read across all three states: `hideDismissed` only decides what is
+    // rendered.
     releases: store.listAppHistory(id, APP_HISTORY_LIMIT),
     isAdmin: q.isAdmin === true,
     counts: store.counts(),
-    inboxCount: store.countInbox({ appId: id }),
+    tallies: store.appTallies(id),
     hideDismissed: q.hideDismissed === true,
     limit: APP_HISTORY_LIMIT,
     ...(q.now === undefined ? {} : { now: q.now }),
@@ -332,24 +367,41 @@ function filterLink(label: string, href: string, on: boolean): SafeHtml {
 }
 
 /**
+ * Above the list, where it is read before the list is. The number carries a
+ * `data-count` because the script takes cards off the page.
+ */
+function capNotice(shown: number, list: "list" | "history", advice: SafeHtml | "" = ""): SafeHtml {
+  return html`<p class="meta">
+    <strong><span data-count="shown">${shown}</span> shown, and the ${list} limit was reached — there may be more.</strong>${advice}
+  </p>`;
+}
+
+/**
  * Two chip groups, not one. Verdict and dismissed-or-not are independent axes,
  * and running them together in a single strip reads as a single choice.
+ *
+ * Each chip changes its own axis and keeps the rest of the filter, `?app=`
+ * included: the lit chip describes this page, so it has to link to it.
  */
-function filters(verdict: Verdict | undefined, all: boolean): SafeHtml {
+function filters(verdict: Verdict | undefined, all: boolean, appId?: number): SafeHtml {
   const link = filterLink;
-  const base = all ? `${url("/")}?all=1` : url("/");
-  const withVerdict = (v: Verdict) => `${base}${all ? "&" : "?"}verdict=${v}`;
-  const suffix = verdict === undefined ? "" : `verdict=${verdict}`;
+  const href = (v: Verdict | undefined, everything: boolean): string => {
+    const query = new URLSearchParams();
+    if (everything) query.set("all", "1");
+    if (v) query.set("verdict", v);
+    if (appId) query.set("app", String(appId));
+    return query.size > 0 ? `${url("/")}?${query.toString()}` : url("/");
+  };
 
   return html`
     <nav class="filters">
       <span class="chips">
-        ${link("All", base, verdict === undefined)}
-        ${VERDICTS.map((v) => link(v, withVerdict(v), verdict === v))}
+        ${link("All", href(undefined, all), verdict === undefined)}
+        ${VERDICTS.map((v) => link(v, href(v, all), verdict === v))}
       </span>
       <span class="chips">
-        ${link("Inbox", suffix ? `${url("/")}?${suffix}` : url("/"), !all)}
-        ${link("All time", `${url("/")}?all=1${suffix ? `&${suffix}` : ""}`, all)}
+        ${link("Inbox", href(verdict, false), !all)}
+        ${link("All time", href(verdict, true), all)}
       </span>
     </nav>
   `;
@@ -403,6 +455,7 @@ function releaseCard(
       id="release-${r.id}"
       data-verdict="${r.verdict ?? ""}"
       data-breaking="${r.breaking ? "1" : ""}"
+      data-inbox="${inInbox(r) ? "1" : ""}"
     >
       <div class="rhead">
         ${opts.showApp === false

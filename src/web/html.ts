@@ -356,6 +356,7 @@ const SCRIPT = `
         card.remove();
         // A day marker with nothing under it is worse than no marker at all.
         if (day && !day.querySelector("article.release")) day.remove();
+        setCount("shown", document.querySelectorAll("article.release").length);
         if (!document.querySelector("article.release")) window.location.reload();
       }, 180);
     }
@@ -404,7 +405,9 @@ const SCRIPT = `
         if (single !== undefined) {
           markDismissed(document.getElementById("release-" + single));
         } else {
-          main.querySelectorAll("article.release:not(.dismissed)").forEach(markDismissed);
+          // Only what the store dismissed: an app page also lists history,
+          // which was never in the inbox and is left alone.
+          main.querySelectorAll('article.release[data-inbox="1"]').forEach(markDismissed);
         }
         applyCounts(data);
       })

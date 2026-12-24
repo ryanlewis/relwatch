@@ -11,7 +11,16 @@
 // there: it is applied to every interpolated value, without exception.
 import { inInbox, type App, type ReleaseWithApp } from "../db.js";
 import { url } from "./auth.js";
-import { byDay, olderInInbox, type AppView, type InboxView, type RosterView } from "./views.js";
+import {
+  byDay,
+  historyCapped,
+  limitReached,
+  olderInInbox,
+  shownHistory,
+  type AppView,
+  type InboxView,
+  type RosterView,
+} from "./views.js";
 import { dayLabel, safeUrl, timeAgo } from "./html.js";
 
 export type Format = "html" | "json" | "md";
@@ -86,16 +95,6 @@ function appJsonRow(app: App): Record<string, unknown> {
   };
 }
 
-/**
- * Whether the list ran into its cap. The exact overflow isn't known without a
- * second count, so this says "there may be more" rather than inventing a
- * number — but it does say it, because a caller seeing exactly `limit` rows
- * has no other way to tell a full page from a complete answer.
- */
-function limitReached(count: number, limit: number | undefined): boolean {
-  return limit !== undefined && count >= limit;
-}
-
 export function inboxJson(view: InboxView): Record<string, unknown> {
   return {
     view: "inbox",
@@ -113,23 +112,17 @@ export function inboxJson(view: InboxView): Record<string, unknown> {
 
 export function appJson(view: AppView): Record<string, unknown> {
   const { app, releases } = view;
-  const shown = view.hideDismissed === true ? releases.filter(inInbox) : releases;
   return {
     view: "app",
     app: appJsonRow(app),
     // Counted across everything, not across `shown` — the tallies describe the
     // app, and `?hide=1` only decides what is listed.
-    tallies: {
-      total: releases.length,
-      inbox: view.inboxCount,
-      dismissed: releases.filter((r) => r.dismissed_at !== null).length,
-      history: releases.filter((r) => r.backfilled).length,
-    },
+    tallies: view.tallies,
     counts: view.counts,
     hide_dismissed: view.hideDismissed === true,
     limit: view.limit ?? null,
     limit_reached: limitReached(releases.length, view.limit),
-    releases: shown.map(releaseJson),
+    releases: shownHistory(view).map(releaseJson),
   };
 }
 
@@ -264,28 +257,27 @@ export function inboxMarkdown(view: InboxView): string {
 }
 
 export function appMarkdown(view: AppView): string {
-  const { app, releases } = view;
-  const shown = view.hideDismissed === true ? releases.filter(inInbox) : releases;
-  const dismissed = releases.filter((r) => r.dismissed_at !== null).length;
-  const history = releases.filter((r) => r.backfilled).length;
+  const { app } = view;
+  const { total, inbox, dismissed, history } = view.tallies;
+  const shown = shownHistory(view);
   const home = safeUrl(app.homepage);
 
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
     [`${inline(app.kind)} · ${inline(app.ref)}`, home].filter((p) => p !== null).join(" · "),
-    `${releases.length} release${releases.length === 1 ? "" : "s"} · ${view.inboxCount} in inbox · ${dismissed} dismissed · ${history} history`,
+    `${total} release${total === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
-      ? releases.length === 0
+      ? total === 0
         ? "Nothing recorded for this app yet."
-        : view.inboxCount > 0
+        : inbox > 0
           ? olderInInbox(view)
           : "Nothing left in the inbox for this app."
       : days(shown, view.now, false),
     history === 0
       ? null
       : "`history` — published before this app was seeded, so it stays out of the inbox, was never triaged and will never be emailed. `dismissed` — acknowledged; hidden from the inbox, never deleted.",
-    limitReached(releases.length, view.limit)
-      ? `**${view.limit} shown, and the history limit was reached — there may be more.**`
+    historyCapped(view)
+      ? `**${shown.length} shown, and the history limit was reached — there may be more.**`
       : null,
     dismissHint(),
   )}\n`;
