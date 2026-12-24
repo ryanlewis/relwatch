@@ -5,7 +5,7 @@
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
 import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
 import { deriveAppName } from "../source/index.js";
-import { identify, requireAdmin, returnPath, stripBase, url } from "./auth.js";
+import { identify, refuseCrossSite, requireAdmin, returnPath, stripBase, url } from "./auth.js";
 import {
   appJson,
   appMarkdown,
@@ -37,10 +37,22 @@ export interface RouteContext {
   now?: number;
 }
 
+/**
+ * Every page goes out through here, so none can be missing the header.
+ *
+ * A click on the dashboard inside another site's frame is the dashboard's own
+ * request, so refuseCrossSite lets it through; the page has to refuse the frame
+ * instead. There is no X-Frame-Options beside it: a browser that knows
+ * `frame-ancestors` ignores the older header, and those that don't are a decade
+ * out of date.
+ */
 function htmlResponse(body: string, status = 200): Response {
   return new Response(body, {
     status,
-    headers: { "content-type": "text/html; charset=utf-8" },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy": "frame-ancestors 'none'",
+    },
   });
 }
 
@@ -105,6 +117,19 @@ function redirectBack(req: Request, fallback = url("/")): Response {
 }
 
 export async function handle(req: Request, ctx: RouteContext): Promise<Response> {
+  const method = req.method.toUpperCase();
+  // A link checker or uptime probe sends HEAD, and a 404 there reads as the page
+  // being gone. The server drops the body, so the answer is GET's.
+  const isRead = method === "GET" || method === "HEAD";
+
+  // Ahead of the route table rather than in each mutation, so a route added below
+  // can't be missing it. Ahead of requireAdmin too, or another site's form would
+  // start a login for a signed-out visitor.
+  if (!isRead) {
+    const refused = refuseCrossSite(req);
+    if (refused) return refused;
+  }
+
   const requestUrl = new URL(req.url);
   const path = stripBase(requestUrl.pathname);
 
@@ -116,10 +141,6 @@ export async function handle(req: Request, ctx: RouteContext): Promise<Response>
   if (path === null) return new Response("not found\n", { status: 404 });
 
   const { store } = ctx;
-  const method = req.method.toUpperCase();
-  // A link checker or uptime probe sends HEAD, and a 404 there reads as the page
-  // being gone. The server drops the body, so the answer is GET's.
-  const isRead = method === "GET" || method === "HEAD";
 
   // A page added here needs adding to PAGE in auth.ts, or a form on it returns
   // to the inbox.

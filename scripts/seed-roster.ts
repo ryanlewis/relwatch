@@ -20,22 +20,30 @@ interface RosterEntry {
   homepage?: string | null;
 }
 
-function parseRoster(raw: string): RosterEntry[] {
+export function parseRoster(raw: string): RosterEntry[] {
   const body: unknown = JSON.parse(raw);
   if (!Array.isArray(body)) throw new Error("roster file must contain a JSON array");
 
   return body.map((entry, i) => {
     if (typeof entry !== "object" || entry === null) throw new Error(`entry ${i} is not an object`);
     const record: Record<string, unknown> = { ...entry };
-    const { name, kind, ref } = record;
+    const { name, kind, ref, homepage = null } = record;
     if (typeof name !== "string" || typeof ref !== "string") {
       throw new Error(`entry ${i} needs string name and ref`);
     }
+    if (!name.trim()) throw new Error(`entry ${i} has a blank name`);
+    if (!ref.trim()) throw new Error(`entry ${i} has a blank ref`);
     if (kind !== "github" && kind !== "rss") {
       throw new Error(`entry ${i} has kind ${String(kind)}; expected github or rss`);
     }
-    const homepage = typeof record["homepage"] === "string" ? record["homepage"] : null;
-    return { name, kind, ref, homepage };
+    if (homepage !== null && typeof homepage !== "string") {
+      throw new Error(
+        `entry ${i} has homepage ${JSON.stringify(homepage)}; expected a string or null`,
+      );
+    }
+    // Blank means none: the store keeps the homepage it has when given null, but
+    // would write "" over it.
+    return { name, kind, ref, homepage: homepage?.trim() ? homepage : null };
   });
 }
 

@@ -14,5 +14,17 @@
     "promise/no-return-wrap": "error",
     "unicorn/prefer-node-protocol": "error"
   },
+  "overrides": [
+    {
+      // A test awaits in a loop because its requests share one store and are
+      // read in order, and copies in a map because its rows are few. As
+      // standing warnings these hid any new one, so the two are off here only.
+      "files": ["**/*.test.ts"],
+      "rules": {
+        "no-await-in-loop": "off",
+        "oxc/no-map-spread": "off"
+      }
+    }
+  ],
   "ignorePatterns": ["node_modules", "*.db"]
 }

@@ -92,7 +92,10 @@ route belongs in the builder, not in the route.
 Markdown has no escaping story the way HTML does, so `inline()` is applied to
 every interpolated value, exactly as the `html` tag is. It flattens whitespace
 *before* escaping: the dangerous character is the newline, because a title
-carrying one and a `## ` opens a section a reader cannot tell from ours.
+carrying one and a `## ` opens a section a reader cannot tell from ours. URLs
+are the exception: `safeUrl` decides what may be printed at all, and
+`markdownUrl` percent-encodes the rest, because a backslash would become part of
+the link.
 
 ### The CLI (`src/cli.ts`)
 

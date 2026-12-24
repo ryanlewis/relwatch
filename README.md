@@ -139,8 +139,8 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_HOST` | `0.0.0.0` | Set `127.0.0.1` when the reverse proxy runs on the same host, so nothing can reach relwatch around it and forge the admin header |
 | `RW_BASE_PATH` | *(root)* | Sub-path when mounted behind a reverse proxy, e.g. `/releases` |
 | `RW_ADMIN_EMAILS` | *(empty)* | Comma-separated. **Empty means nobody is an admin** |
-| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, used only for the digest's links |
-| `RW_TZ` | `Europe/London` | Governs cron schedules and the dashboard's day buckets |
+| `RW_DASHBOARD_URL` | *(none)* | Absolute URL, for the digest's links. Its scheme and host are also accepted as the dashboard's own when a proxy rewrites `Host` — see [Deployment](#deployment) |
+| `RW_TZ` | `Europe/London` | Governs cron schedules, the dashboard's day buckets and the digest's date |
 | `RW_POLL_CRON` | `0 */6 * * *` | Quote it in a systemd unit — see below |
 | `RW_DIGEST_CRON` | `0 8 * * *` | In `RW_TZ` |
 | `RW_BACKEND` | `openai-responses` | `anthropic`, or `stub` for offline |
@@ -151,7 +151,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_ANTHROPIC_API_KEY` | *(none)* | Only for an endpoint that needs a key, such as `https://api.anthropic.com/v1`. Put it in a `0600` `EnvironmentFile`, not the unit |
 | `RW_LLM_CONCURRENCY` | `4` | |
 | `RW_TIMEOUT` | `90s` | Per LLM call. Reasoning models are slow |
-| `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, and errors with no status, such as timeouts, network failures and a stream cut off part-way |
+| `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, timeouts, network failures, and a reply cut off or garbled part-way |
 | `RW_RETRY_BASE_DELAY_MS` | `2000` | Doubles on each retry. A longer `Retry-After` from the server is waited out instead, up to 60s; one beyond that ends the sweep, and the releases left wait for the next |
 | `RW_GITHUB_TOKEN_FILE` | `~/.config/relwatch/github-token` | Optional; lifts 60/hr to 5000/hr |
 | `RW_GITHUB_PER_PAGE` | `10` | Releases fetched per app per poll |
@@ -204,6 +204,13 @@ inline script is an enhancement layered over forms that work without it.
 | `DELETE /api/apps/:id` | admin | Soft delete; `POST /api/apps/:id/delete` for forms |
 
 `HEAD` answers as `GET` does on the four `GET` routes, without a body.
+
+Any other method gets a `403`, and changes nothing, when a browser sends it from
+a page on another site, sibling subdomains included. A script that sends neither
+`Sec-Fetch-Site` nor `Origin` is unaffected; curl sends neither.
+
+The pages refuse to be shown inside a frame, so they can't be embedded in another
+dashboard. Use [`?format=json`](#json-and-markdown) for that.
 
 `/healthz` sits outside `RW_BASE_PATH`, so an uptime check needn't know where
 the dashboard is mounted.
@@ -273,6 +280,13 @@ carries `triage_error` with `verdict: null`; it is never dropped.
 Markdown is escaped the way the HTML is. Release titles and LLM summaries are
 upstream text, and a newline plus a `## ` in a title would otherwise open a
 section a reader has no way to tell from one relwatch wrote.
+
+Control characters become spaces, because the CLI prints this to a terminal.
+Characters that render as nothing are dropped, because they can reorder or hide
+text. The joiners and selectors that emoji and some scripts need are kept, up to
+two in a row. A link is percent-encoded where markdown would misread it. JSON keeps the text as it
+arrived. In every format, a link that is not a well-formed `http(s)` URL or a
+path on this origin is left out.
 
 ### Authentication
 
@@ -378,6 +392,21 @@ placeholders, and start it. Behind a reverse proxy, set `RW_BASE_PATH` to match
 the route and make sure the proxy forwards `X-ExeDev-Email` while refusing a
 client's own.
 
+If people open the dashboard over plain http, the proxy must also pass on the
+browser's `Host`, port included, or send `X-Forwarded-Host`; otherwise set
+`RW_DASHBOARD_URL` to the address they use. Without one of those, every button
+answers `403`, because relwatch can't tell its own pages from another site's.
+nginx's `proxy_pass` rewrites `Host` unless told not to. Over https, current
+browsers say themselves whether a request came from another site, so what the
+proxy does to `Host` doesn't matter. One from before 2023 may not, and then
+needs `X-Forwarded-Proto: https` or `RW_DASHBOARD_URL` as well. Caddy behind
+another proxy overwrites that header with `http` unless the outer proxy is
+listed in its `trusted_proxies`.
+
+`RW_DASHBOARD_URL` holds one address, and the digest's links use it too. If
+people open the dashboard under more than one name, correct the proxy's headers
+instead.
+
 Files relwatch expects on the host, all `0600`:
 
 - `~/.config/relwatch/hubbub-key` — the API key for the digest
@@ -394,6 +423,22 @@ bun test --test-name-pattern "dismiss"
 363 tests, all offline: HTTP goes through a typed `fetch` stub, triage through
 a stub provider or an injected `generate`, delivery through a stubbed hub.
 Coverage thresholds are enforced in `bunfig.toml`, so erosion fails the run.
+
+`bunfig.toml` also refuses any package version published less than seven days
+ago. To take an urgent fix sooner, exempt the exact version you have checked,
+and any dependency of its own that bun then names as too new. Always give the
+version: a bare name exempts every release, and bun takes the newest.
+
+```sh
+# a package listed in package.json
+bun add --minimum-release-age-excludes=<pkg>@<version>,<dependency>@<version> '<pkg>@^<version>'
+
+# a package that only other packages depend on
+bun update --minimum-release-age-excludes=<pkg>@<version> <pkg>
+```
+
+`bun add` does not fix the second kind: it installs a new copy and leaves the
+vulnerable one in place for the package that uses it.
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/) and
 CI enforces the subject line. [CLAUDE.md](CLAUDE.md) has the architecture notes,

@@ -7,6 +7,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { APICallError, generateObject, NoObjectGeneratedError, streamObject } from "ai";
+import { z } from "zod";
 import {
   ANTHROPIC_API_KEY,
   ANTHROPIC_BASE,
@@ -186,8 +187,10 @@ export function isRepairable(err: unknown): err is NoObjectGeneratedError {
 export function asProviderError(err: unknown): ProviderError {
   if (err instanceof ProviderError) return err;
 
-  const message = err instanceof Error ? err.message : String(err);
-  const wrapped = new ProviderError(message, extractStatus(err), {
+  const event = err instanceof Error ? undefined : StreamErrorEvent.safeParse(err).data;
+  const message = err instanceof Error ? err.message : (event?.message ?? describe(err));
+  const status = extractStatus(err) ?? (event ? statusFromCode(event) : undefined);
+  const wrapped = new ProviderError(message, status, {
     // A complete answer that doesn't fit the schema has no status either, but
     // it is not a transport error. Read as one, a failed repair sends the
     // backoff loop round to buy the call and its repair again: six calls for
@@ -197,6 +200,52 @@ export function asProviderError(err: unknown): ProviderError {
   });
   if (err instanceof Error) wrapped.stack = err.stack;
   return wrapped;
+}
+
+const ServerError = z.object({
+  message: z.string(),
+  code: z.unknown().optional(),
+  type: z.unknown().optional(),
+});
+
+/**
+ * A Responses stream that fails once output has started. The SDK turns an
+ * earlier failure into an APICallError, but hands these over as the raw event,
+ * whose error sits in one of three places.
+ */
+const StreamErrorEvent = z.union([
+  z.object({ response: z.object({ error: ServerError }) }).transform((e) => e.response.error),
+  z.object({ error: ServerError }).transform((e) => e.error),
+  ServerError,
+]);
+
+/** What a code or type has to mention to mean a status. The first match wins. */
+const STATUS_TERMS: readonly [RegExp, number][] = [
+  [/rate_limit|insufficient_quota/, 429],
+  [/authentication/, 401],
+  [/permission/, 403],
+  [/not_found/, 404],
+  [/invalid|bad_request|context_length/, 400],
+];
+
+/**
+ * The HTTP status a stream error amounts to. The response has already said 200,
+ * so the code is all there is.
+ *
+ * The terms and their order are the ones @ai-sdk/openai applies to the same
+ * event before any output, so a refusal costs one call whenever it arrives. The
+ * SDK doesn't export them. Its remaining terms are all 5xx: here those have no
+ * status, which is retried just the same.
+ */
+function statusFromCode({ code, type }: z.infer<typeof ServerError>): number | undefined {
+  if (/^[45]\d\d$/.test(String(code))) return Number(code);
+  const words = `${String(code)} ${String(type)}`.toLowerCase();
+  return STATUS_TERMS.find(([term]) => term.test(words))?.[1];
+}
+
+/** Any other thrown value. `String()` would store an object as "[object Object]". */
+function describe(value: unknown): string {
+  return typeof value === "string" ? value : Bun.inspect(value, { compact: true });
 }
 
 function extractStatus(err: unknown): number | undefined {

@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { Store } from "../db.js";
 import { url } from "./auth.js";
-import { inline, lineStart, negotiate } from "./formats.js";
+import { inline, lineStart, markdownUrl, negotiate } from "./formats.js";
+import { safeUrl } from "./html.js";
 import { handle } from "./routes.js";
 
 const ADMIN = "admin@example.com";
@@ -181,6 +182,46 @@ describe("inline", () => {
     expect(inline("v1.3.9")).toBe("v1.3.9");
     expect(inline("- not a bullet here")).toBe("- not a bullet here");
   });
+
+  test("escapes < and ~, which open raw HTML and a code fence", () => {
+    expect(inline("<img src=x onerror=alert(1)>")).toBe("\\<img src=x onerror=alert(1)>");
+    expect(inline("<!-- hide the rest")).toBe("\\<!-- hide the rest");
+    expect(inline("~~~")).toBe("\\~\\~\\~");
+  });
+
+  test("escapes an & only where it would be read as an entity", () => {
+    expect(inline("&#27;[2J &lt;b&gt;")).toBe("\\&#27;\\[2J \\&lt;b\\&gt;");
+    expect(inline("AT&T, Q&A & more")).toBe("AT&T, Q&A & more");
+  });
+
+  test("replaces every C0 and C1 control and DEL, which a terminal would obey", () => {
+    expect(inline("a\x1bcb")).toBe("a cb");
+    expect(inline("a\x9b2Jb")).toBe("a 2Jb");
+    for (let c = 0; c < 0xa0; c++) {
+      if (c >= 0x20 && c < 0x7f) continue;
+      expect(inline(`a${String.fromCharCode(c)}b`)).toBe("a b");
+    }
+  });
+
+  test("drops characters that reorder or hide text", () => {
+    expect(inline("v1\u202e0.2\u2066x\u200by\u{e0041}z")).toBe("v10.2xyz");
+  });
+
+  test("drops every other character that renders as nothing", () => {
+    for (const c of ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\ufe00", "\u{e0100}", "\u{e01ef}"]) {
+      expect(inline(`a${c}b`)).toBe("ab");
+    }
+  });
+
+  test("cuts a run of joiners and selectors, which could spell out hidden text", () => {
+    expect(inline("❤\ufe0f\u200d🔥")).toBe("❤\ufe0f\u200d🔥");
+    expect(inline(`a${"\ufe0f\ufe0e".repeat(20)}b`)).toBe("a\ufe0f\ufe0eb");
+    expect(inline(`a${"\u200c\u{e0100}".repeat(20)}b`)).toBe("a\u200c\u200cb");
+  });
+
+  test("keeps the joiners that emoji and some scripts are spelled with", () => {
+    expect(inline("👩\u200d💻 می\u200cخواهم")).toBe("👩\u200d💻 می\u200cخواهم");
+  });
 });
 
 describe("lineStart", () => {
@@ -188,7 +229,21 @@ describe("lineStart", () => {
     expect(lineStart("# heading")).toBe("\\# heading");
     expect(lineStart("- bullet")).toBe("\\- bullet");
     expect(lineStart("> quote")).toBe("\\> quote");
-    expect(lineStart("1. item")).toBe("\\1. item");
+    // A backslash before a digit is literal in CommonMark: escape the delimiter.
+    expect(lineStart("1. item")).toBe("1\\. item");
+    expect(lineStart("2) item")).toBe("2\\) item");
+    expect(lineStart("1.")).toBe("1\\.");
+  });
+
+  test("leaves a version number alone, because no space follows the delimiter", () => {
+    expect(lineStart("1.5.0 adds X")).toBe("1.5.0 adds X");
+    // A list number is at most nine digits.
+    expect(lineStart("1234567890. x")).toBe("1234567890. x");
+  });
+
+  test("cannot open an HTML block or a fence", () => {
+    expect(lineStart("<!-- x")).toBe("\\<!-- x");
+    expect(lineStart("~~~")).toBe("\\~\\~\\~");
   });
 
   test("leaves a block opener alone mid-value, where it opens nothing", () => {
@@ -197,6 +252,162 @@ describe("lineStart", () => {
 
   test("still flattens and escapes the way inline does", () => {
     expect(lineStart("a\nb *c*")).toBe("a b \\*c\\*");
+  });
+});
+
+describe("markdownUrl", () => {
+  test("leaves an ordinary URL byte-identical", () => {
+    for (const link of [
+      "https://github.com/neovim/neovim/releases/tag/v0.12.0",
+      "https://en.wikipedia.org/wiki/Go_(programming_language)",
+      "https://example.com/_next/release_notes?a_b=1&c[]=2&copy=3#frag_ment",
+      "https://git.sr.ht/~user/tool/~other",
+      "http://[::1]:8000/x",
+      "/app/1",
+    ]) {
+      expect(markdownUrl(link)).toBe(link);
+    }
+  });
+
+  test("percent-encodes what would open HTML, code or a link", () => {
+    expect(markdownUrl("https://e.example/<img>?q=`x`")).toBe(
+      "https://e.example/%3Cimg%3E?q=%60x%60",
+    );
+    expect(markdownUrl("https://e.example/[a](b)")).toBe("https://e.example/[a%5D(b)");
+    expect(markdownUrl("https://e.example/?a&lt;b")).toBe("https://e.example/?a&lt%3Bb");
+  });
+
+  test("percent-encodes delimiters that would pair up as emphasis or strikethrough", () => {
+    expect(markdownUrl("https://e.example/_a_/b")).toBe("https://e.example/%5Fa_/b");
+    expect(markdownUrl("https://e.example/*a*/~b~/")).toBe(
+      "https://e.example/%2Aa%2A/%7Eb~/",
+    );
+    // A combining mark is not punctuation, so CommonMark lets a tilde close on it.
+    expect(markdownUrl("https://e.example/~\u0619~a")).toBe("https://e.example/%7E\u0619~a");
+  });
+
+  test("counts a delimiter that the rest of the line could close", () => {
+    expect(markdownUrl("https://e.example/_a", " · https://e.example/a_/")).toBe(
+      "https://e.example/%5Fa",
+    );
+  });
+
+  test("percent-encodes a last character that a linkifier would leave out", () => {
+    expect(markdownUrl("https://e.example/v1.")).toBe("https://e.example/v1%2E");
+    expect(markdownUrl("https://e.example/v1)")).toBe("https://e.example/v1%29");
+    expect(markdownUrl("https://e.example/foo_")).toBe("https://e.example/foo%5F");
+  });
+});
+
+// --- hostile upstream text, end to end -------------------------------------
+
+/** A store holding one release, with `text` in every field upstream can set. */
+function hostile(
+  text: string,
+  link = text,
+  { ref = text, home = link } = {},
+): { store: Store; appId: number } {
+  const store = new Store(":memory:");
+  const app = store.upsertApp({ name: text, kind: "rss", ref, homepage: home });
+  const release = store.insertRelease({
+    app_id: app.id,
+    ext_id: "r1",
+    tag: text,
+    url: link,
+    published_at: "2026-07-30T10:00:00.000Z",
+  })!;
+  store.saveTriage(release.id, {
+    verdict: "major",
+    summary: text,
+    breaking: false,
+    highlights: [text, text],
+  });
+  return { store, appId: app.id };
+}
+
+const markdownPaths = (appId: number): string[] => [
+  "/?format=md",
+  `/app/${appId}?format=md`,
+  "/roster?format=md",
+];
+
+/**
+ * The structure a CommonMark parser finds, with everything upstream could vary
+ * left out. Bun's own parser, so this checks the spec and not our reading of it.
+ */
+function tagsOf(text: string): string[] {
+  return [...Bun.markdown.html(text).matchAll(/<(?!\/)[^>]*>/g)].map(([tag]) => tag);
+}
+
+describe("markdown from hostile upstream text", () => {
+  test("a newline in a URL cannot forge a section", async () => {
+    const { store, appId } = hostile("v1", "https://e.example/\n\n## Forged");
+    for (const path of ["/?format=md", `/app/${appId}?format=md`]) {
+      expect(await md(store, path)).not.toContain("Forged");
+    }
+    expect(releasesOf(await json(store, "/?format=json"))[0]?.["url"]).toBeNull();
+  });
+
+  test("a feed's own URL prints as a link, not as escaped text", async () => {
+    const ref = "https://git.sr.ht/~user/tool_x/refs/rss.xml";
+    const { store, appId } = hostile("a", "https://e.example/", { ref });
+    expect(await md(store, "/roster?format=md")).toContain(`| rss | ${ref} | active |`);
+    expect(await md(store, `/app/${appId}?format=md`)).toContain(`rss · ${ref} · https://e.exa`);
+  });
+
+  test("a feed URL cannot break the roster table apart, or be refused silently", async () => {
+    const piped = hostile("a", "https://e.example/", { ref: "https://e.example/a|b" });
+    expect(await md(piped.store, "/roster?format=md")).toContain("| https://e.example/a%7Cb |");
+    const refused = hostile("a", "https://e.example/", { ref: "https://e.example/_a\\b" });
+    expect(await md(refused.store, "/roster?format=md")).toContain(
+      "| https://e.example/\\_a\\\\b |",
+    );
+  });
+
+  test("no field can change the structure of a view (seeded property test)", async () => {
+    const pieces = [
+      "\n", "\r", "\u0085", "\u2028", "\x1b[2J", "\x9b", "\x7f", "\u202e", " ", "\t",
+      "\u200c", "\u200d", "\ufe0f", "\u3164", "\u{e0100}", "~", "_/", "/_a", "~/",
+      "# ", "## x", "> ", "- ", "+ ", "* ", "1. ", "2) ", "1.5.0", "---", "===", "~~~", "```",
+      "<img src=x>", "<!--", "</p>", "<?", "<https://e.example>", "&#10;", "&lt;", "[a](b)",
+      "[a]: b", "![", "](", "|", "\\", "_", "*", "`", "~~", "<", ">", "(", ")", "a", "é", "👩",
+      "https://e.example/", ".", ":", "?", ";",
+    ];
+    // A fixed-seed LCG: a failure here has to be the same failure tomorrow.
+    let seed = 20260801;
+    const pick = (n: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * n);
+    };
+    const plain = hostile("a", "https://e.example/a");
+    const expected = await Promise.all(
+      markdownPaths(plain.appId).map(async (path) => {
+        const text = await md(plain.store, path);
+        return { lines: text.split("\n").length, tags: tagsOf(text) };
+      }),
+    );
+
+    for (let i = 0; i < 150; i++) {
+      const parts = Array.from({ length: 1 + pick(7) }, () => pieces[pick(pieces.length)]);
+      const value = `a${parts.join("")}`;
+      // With and without the leading letter, so block openers get to begin a line.
+      const text = pick(2) === 0 ? value : `${value.slice(1)}a`;
+      const link = `https://e.example/${value}`;
+      const safe = safeUrl(link);
+      if (safe !== null) expect(safe).toMatch(/^https:\/\/[^\s\p{Cc}]+$/u);
+
+      // The ref and the homepage share a line, so they have to differ.
+      const { store, appId } = hostile(text, safe === null ? "https://e.example/a" : link, {
+        ref: pick(2) === 0 ? text : `https://e.example/${text}`,
+        ...(safe === null || pick(2) === 0 ? { home: "https://e.example/a_/b~/" } : {}),
+      });
+      for (const [n, path] of markdownPaths(appId).entries()) {
+        const out = await md(store, path);
+        const seen = { text, link, lines: out.split("\n").length, tags: tagsOf(out) };
+        expect(seen).toEqual({ text, link, ...expected[n]! });
+        expect(out.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
+      }
+    }
   });
 });
 

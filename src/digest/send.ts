@@ -7,6 +7,7 @@
 // cover it — the one failure mode that self-heals. Never retry a send.
 import { readFileSync } from "node:fs";
 import { DRY_RUN, HUBBUB_BASE, HUBBUB_KEY_FILE } from "../config.js";
+import { clampChars } from "../text.js";
 import type { Digest } from "./render.js";
 
 export interface SendResult {
@@ -91,7 +92,7 @@ export async function notify(
     if (res.ok) return { ok: true, status: res.status };
 
     const body = await res.text().catch(() => "");
-    return { ok: false, status: res.status, error: `Hubbub ${res.status}: ${body.slice(0, 300)}` };
+    return { ok: false, status: res.status, error: `Hubbub ${res.status}: ${clampChars(body, 300)}` };
   } catch (err) {
     // Includes the timeout. The caller must NOT retry — see the file header.
     const message = err instanceof Error ? err.message : String(err);

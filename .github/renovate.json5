@@ -35,15 +35,26 @@
   // A compromised or broken release is usually yanked within a day or two.
   // Nothing here needs an upstream the same week it ships, so the wait costs
   // nothing and skips the window where it would matter.
-  minimumReleaseAge: '3 days',
+  //
+  // Renovate applies this only to the version it asks for. The lockfile is
+  // written by `bun install`, which would take anything newer the range allows,
+  // so bunfig.toml sets the same wait. Keep the two equal: a longer wait there
+  // would fail the lockfile step of an update Renovate thinks is old enough.
+  minimumReleaseAge: '7 days',
 
   prConcurrentLimit: 3,
 
   // Everything above is tuned to keep routine maintenance quiet: a weekly
-  // window, a three-day wait, one batched PR. Applied to a known-exploitable
-  // dependency those same settings become a delay of up to a week on the one
-  // update that cannot wait, so a security fix opts out of all of them and
+  // window, a seven-day wait, one batched PR. Applied to a known-exploitable
+  // dependency those same settings become a delay of up to a fortnight on the
+  // one update that cannot wait, so a security fix opts out of all of them and
   // arrives immediately, alone and labelled.
+  //
+  // Only Renovate's own wait is waived; bun still keeps the one in bunfig.toml.
+  // With no wait Renovate may ask for the newest release, however new, and the
+  // lockfile step then fails even when an older release has the fix and is past
+  // the wait. When it fails, install the oldest fixed version by hand. If that
+  // is too new as well, the README has the command to exempt it.
   //
   // This reads GitHub's Dependabot alerts, which have to stay enabled on the
   // repository for any of it to fire.
@@ -56,6 +67,16 @@
   },
 
   packageRules: [
+    {
+      description: 'Raise the range in package.json when a newer version \
+already fits inside it. Renovate does not read locked versions from bun.lock, \
+so with the range left alone it never finds an in-range update. That is how \
+zod and fast-xml-parser fell behind published security fixes with no PR to say \
+so. This only finds such updates; each still has to be merged.',
+      matchManagers: ['bun'],
+      matchDepTypes: ['dependencies', 'devDependencies'],
+      rangeStrategy: 'bump',
+    },
     {
       description: 'One PR a week for everything that is not a major bump. \
 Majors are excluded rather than merely unlisted, so that a breaking change \

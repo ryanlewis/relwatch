@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { BASE_PATH } from "../config.js";
 import { Store } from "../db.js";
+import { evalWithEnv } from "../test-eval.js";
 import { identify, loginUrl, requireAdmin, stripBase, url } from "./auth.js";
-import { h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
+import { dayKey, dayLabel, h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
 import { defaultName, handle } from "./routes.js";
 
 // Matches src/test-env.ts, which puts this address in RW_ADMIN_EMAILS.
@@ -122,6 +123,50 @@ describe("safeUrl", () => {
     expect(safeUrl(null)).toBeNull();
     expect(safeUrl("")).toBeNull();
   });
+
+  test("drops a URL with whitespace, control or invisible characters inside it", () => {
+    for (const c of ["\n", "\r", "\t", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u202e", "\u200b", "\u3164", "\u{e0100}"]) {
+      expect(safeUrl(`https://example.com/a${c}b`)).toBeNull();
+      expect(safeUrl(`/a${c}b`)).toBeNull();
+    }
+    // Feeds pad and wrap <link>; that is not part of the URL.
+    expect(safeUrl("\n  https://example.com/a\n")).toBe("https://example.com/a");
+  });
+
+  test("percent-encodes a space or a joiner, which a browser would follow", () => {
+    expect(safeUrl("https://example.com/downloads/Release Notes 1.2.html")).toBe(
+      "https://example.com/downloads/Release%20Notes%201.2.html",
+    );
+    expect(safeUrl("https://example.com/می\u200cخواهم")).toBe("https://example.com/می%E2%80%8Cخواهم");
+    expect(safeUrl("https://example.com/👩\u200d💻❤\ufe0f")).toBe(
+      "https://example.com/👩%E2%80%8D💻❤%EF%B8%8F",
+    );
+    expect(safeUrl("https://exa mple.com/")).toBeNull();
+    expect(safeUrl("/a b")).toBeNull();
+  });
+
+  test("drops a path that a browser would take to another origin", () => {
+    expect(safeUrl("//evil.example/x")).toBeNull();
+    expect(safeUrl("/\\evil.example/x")).toBeNull();
+    expect(safeUrl("https://good.example\\@evil.example/")).toBeNull();
+  });
+
+  test("drops an http URL that does not parse", () => {
+    expect(safeUrl("https://")).toBeNull();
+    expect(safeUrl("https:///path")).toBeNull();
+    expect(safeUrl("https://example.com:99999/")).toBeNull();
+  });
+
+  test("returns an ordinary URL byte-identical, not normalised", () => {
+    for (const link of [
+      "https://example.com",
+      "HTTPS://Example.com/A_(b)?q=a_b&c=%20#x",
+      "https://user@example.com:443/é",
+      "http://[::1]:8000/",
+    ]) {
+      expect(safeUrl(link)).toBe(link);
+    }
+  });
 });
 
 describe("layout", () => {
@@ -130,6 +175,13 @@ describe("layout", () => {
     expect(out).toStartWith("<!doctype html>");
     expect(out).toContain("&lt;hack&gt;");
     expect(out).toContain("<p>hi</p>");
+  });
+
+  test("keeps the Origin on its own forms, whatever policy a proxy adds", () => {
+    // Under `no-referrer` a form posts `Origin: null`, which refuseCrossSite
+    // can't tell from a sandboxed frame on another site.
+    const out = layout({ title: "x", body: html`` });
+    expect(out).toContain('<meta name="referrer" content="same-origin">');
   });
 });
 
@@ -154,6 +206,71 @@ describe("timeAgo", () => {
 });
 
 // --- auth ------------------------------------------------------------------
+
+/** The day a release this many hours old is filed under. RW_TZ is Europe/London here. */
+function filed(now: string, hoursAgo: number): string {
+  const ms = Date.parse(now);
+  return dayLabel(dayKey(new Date(ms - hoursAgo * 3_600_000).toISOString(), ""), ms);
+}
+
+describe("day sections", () => {
+  test.each([
+    ["Pacific/Auckland", ["2026-07-26", "2026-07-25"]],
+    ["America/Los_Angeles", ["2026-07-25", "2026-07-24"]],
+  ])("follow RW_TZ: %s", (zone, expected) => {
+    // Both came out on the 25th in UTC, so one section would mean RW_TZ is ignored.
+    const code = `
+      import { Store } from "./db.ts";
+      import { handle } from "./web/routes.ts";
+      const store = new Store(":memory:");
+      const app = store.upsertApp({ name: "A", kind: "github", ref: "a/a" });
+      for (const at of ["2026-07-25T12:30:00.000Z", "2026-07-25T06:30:00.000Z"]) {
+        store.insertRelease({ app_id: app.id, ext_id: at, tag: at, published_at: at });
+      }
+      const now = Date.parse("2026-07-30T09:00:00Z");
+      const res = await handle(new Request("http://localhost/?format=md"), { store, now });
+      console.log((await res.text()).match(/^## .*/gm).join());
+    `;
+    expect(evalWithEnv({ RW_TZ: zone }, code)).toBe(expected.map((d) => `## ${d}`).join());
+  });
+});
+
+describe("dayLabel", () => {
+  test("names today and yesterday, and dates the rest", () => {
+    expect(filed("2026-07-26T09:00:00Z", 1)).toBe("today");
+    expect(filed("2026-07-26T09:00:00Z", 24)).toBe("yesterday");
+    expect(filed("2026-07-26T09:00:00Z", 48)).toBe("2026-07-24");
+    expect(filed("2026-01-01T09:00:00Z", 24)).toBe("yesterday");
+    expect(dayLabel("")).toBe("undated");
+  });
+
+  test("late on a 25-hour day, 24 hours ago is still today", () => {
+    // 25 October 2026 ends at 24:00 GMT, having begun at 00:00 BST.
+    expect(filed("2026-10-25T23:30:00Z", 24)).toBe("today");
+    expect(filed("2026-10-25T23:30:00Z", 25)).toBe("yesterday");
+  });
+
+  test("early after a 23-hour day, 24 hours ago is the day before yesterday", () => {
+    // 00:30 BST on 30 March 2026.
+    expect(filed("2026-03-29T23:30:00Z", 23)).toBe("yesterday");
+    expect(filed("2026-03-29T23:30:00Z", 24)).toBe("2026-03-28");
+  });
+
+  test("holds where the clocks change at midnight", () => {
+    // Havana skips 00:00 to 01:00 on 8 March 2026, and has it twice on 1 November.
+    const code = `
+      import { dayLabel } from "./web/html.ts";
+      const spring = Date.parse("2026-03-09T04:30:00Z"), autumn = Date.parse("2026-11-02T04:30:00Z");
+      console.log([
+        dayLabel("2026-03-08", spring), dayLabel("2026-03-07", spring),
+        dayLabel("2026-11-01", autumn), dayLabel("2026-10-31", autumn),
+      ].join());
+    `;
+    expect(evalWithEnv({ RW_TZ: "America/Havana" }, code)).toBe(
+      "yesterday,2026-03-07,today,yesterday",
+    );
+  });
+});
 
 describe("identify", () => {
   test("reads the proxy-injected email, case-insensitively", () => {

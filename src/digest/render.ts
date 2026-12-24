@@ -11,7 +11,7 @@
 import { DASHBOARD_URL, MAX_HTML_BYTES } from "../config.js";
 import type { ReleaseWithApp, Verdict } from "../db.js";
 import { byteLength, clampBytes, oneLine } from "../text.js";
-import { h, safeUrl } from "../web/html.js";
+import { h, safeUrl, todayKey } from "../web/html.js";
 
 /** Rendered in this order; "untriaged" is a real group, never a silent drop. */
 const GROUPS: { key: Verdict | "untriaged"; label: string }[] = [
@@ -116,7 +116,7 @@ export function renderDigest(
   opts: { maxHtmlBytes?: number; now?: Date; dashboardUrl?: string } = {},
 ): Digest {
   const maxBytes = opts.maxHtmlBytes ?? MAX_HTML_BYTES;
-  const date = (opts.now ?? new Date()).toISOString().slice(0, 10);
+  const date = todayKey(opts.now?.getTime());
   const dashboard = opts.dashboardUrl ?? DASHBOARD_URL;
 
   // Render in group order, adding releases until the budget is spent. The
@@ -210,7 +210,7 @@ function buildMessage(
       // an archive line that nobody can tell from ours.
       const field = (s: string): string => shortenText(oneLine(s), MESSAGE_FIELD_BYTES);
       const name = field(r.app_name);
-      const tag = field(r.tag ?? "");
+      const tag = field(r.tag ?? r.title ?? "(untitled)");
       const line = `- ${name} ${tag}${r.breaking ? " [breaking]" : ""}`.trimEnd();
       return r.summary ? `${line}\n  ${field(r.summary)}` : line;
     });
