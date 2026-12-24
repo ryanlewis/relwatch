@@ -207,6 +207,18 @@ describe("inline", () => {
     expect(inline("v1\u202e0.2\u2066x\u200by\u{e0041}z")).toBe("v10.2xyz");
   });
 
+  test("drops every other character that renders as nothing", () => {
+    for (const c of ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\ufe00", "\u{e0100}", "\u{e01ef}"]) {
+      expect(inline(`a${c}b`)).toBe("ab");
+    }
+  });
+
+  test("cuts a run of joiners and selectors, which could spell out hidden text", () => {
+    expect(inline("❤\ufe0f\u200d🔥")).toBe("❤\ufe0f\u200d🔥");
+    expect(inline(`a${"\ufe0f\ufe0e".repeat(20)}b`)).toBe("a\ufe0f\ufe0eb");
+    expect(inline(`a${"\u200c\u{e0100}".repeat(20)}b`)).toBe("a\u200c\u200cb");
+  });
+
   test("keeps the joiners that emoji and some scripts are spelled with", () => {
     expect(inline("👩\u200d💻 می\u200cخواهم")).toBe("👩\u200d💻 می\u200cخواهم");
   });
@@ -249,7 +261,7 @@ describe("markdownUrl", () => {
       "https://github.com/neovim/neovim/releases/tag/v0.12.0",
       "https://en.wikipedia.org/wiki/Go_(programming_language)",
       "https://example.com/_next/release_notes?a_b=1&c[]=2&copy=3#frag_ment",
-      "https://example.com/~user/",
+      "https://git.sr.ht/~user/tool/~other",
       "http://[::1]:8000/x",
       "/app/1",
     ]) {
@@ -268,7 +280,13 @@ describe("markdownUrl", () => {
   test("percent-encodes delimiters that would pair up as emphasis or strikethrough", () => {
     expect(markdownUrl("https://e.example/_a_/b")).toBe("https://e.example/%5Fa_/b");
     expect(markdownUrl("https://e.example/*a*/~b~/")).toBe(
-      "https://e.example/%2Aa%2A/%7Eb%7E/",
+      "https://e.example/%2Aa%2A/%7Eb~/",
+    );
+  });
+
+  test("counts a delimiter that the rest of the line could close", () => {
+    expect(markdownUrl("https://e.example/_a", " · https://e.example/a_/")).toBe(
+      "https://e.example/%5Fa",
     );
   });
 
@@ -282,9 +300,13 @@ describe("markdownUrl", () => {
 // --- hostile upstream text, end to end -------------------------------------
 
 /** A store holding one release, with `text` in every field upstream can set. */
-function hostile(text: string, link = text): { store: Store; appId: number } {
+function hostile(
+  text: string,
+  link = text,
+  { ref = text, home = link } = {},
+): { store: Store; appId: number } {
   const store = new Store(":memory:");
-  const app = store.upsertApp({ name: text, kind: "rss", ref: text, homepage: link });
+  const app = store.upsertApp({ name: text, kind: "rss", ref, homepage: home });
   const release = store.insertRelease({
     app_id: app.id,
     ext_id: "r1",
@@ -324,9 +346,26 @@ describe("markdown from hostile upstream text", () => {
     expect(releasesOf(await json(store, "/?format=json"))[0]?.["url"]).toBeNull();
   });
 
+  test("a feed's own URL prints as a link, not as escaped text", async () => {
+    const ref = "https://git.sr.ht/~user/tool_x/refs/rss.xml";
+    const { store, appId } = hostile("a", "https://e.example/", { ref });
+    expect(await md(store, "/roster?format=md")).toContain(`| rss | ${ref} | active |`);
+    expect(await md(store, `/app/${appId}?format=md`)).toContain(`rss · ${ref} · https://e.exa`);
+  });
+
+  test("a feed URL cannot break the roster table apart, or be refused silently", async () => {
+    const piped = hostile("a", "https://e.example/", { ref: "https://e.example/a|b" });
+    expect(await md(piped.store, "/roster?format=md")).toContain("| https://e.example/a%7Cb |");
+    const refused = hostile("a", "https://e.example/", { ref: "https://e.example/_a\\b" });
+    expect(await md(refused.store, "/roster?format=md")).toContain(
+      "| https://e.example/\\_a\\\\b |",
+    );
+  });
+
   test("no field can change the structure of a view (seeded property test)", async () => {
     const pieces = [
       "\n", "\r", "\u0085", "\u2028", "\x1b[2J", "\x9b", "\x7f", "\u202e", " ", "\t",
+      "\u200c", "\u200d", "\ufe0f", "\u3164", "\u{e0100}", "~", "_/", "/_a", "~/",
       "# ", "## x", "> ", "- ", "+ ", "* ", "1. ", "2) ", "1.5.0", "---", "===", "~~~", "```",
       "<img src=x>", "<!--", "</p>", "<?", "<https://e.example>", "&#10;", "&lt;", "[a](b)",
       "[a]: b", "![", "](", "|", "\\", "_", "*", "`", "~~", "<", ">", "(", ")", "a", "é", "👩",
@@ -355,7 +394,11 @@ describe("markdown from hostile upstream text", () => {
       const safe = safeUrl(link);
       if (safe !== null) expect(safe).toMatch(/^https:\/\/[^\s\p{Cc}]+$/u);
 
-      const { store, appId } = hostile(text, safe === null ? "https://e.example/a" : link);
+      // The ref and the homepage share a line, so they have to differ.
+      const { store, appId } = hostile(text, safe === null ? "https://e.example/a" : link, {
+        ref: pick(2) === 0 ? text : `https://e.example/${text}`,
+        ...(safe === null || pick(2) === 0 ? { home: "https://e.example/a_/b~/" } : {}),
+      });
       for (const [n, path] of markdownPaths(appId).entries()) {
         const out = await md(store, path);
         const seen = { text, link, lines: out.split("\n").length, tags: tagsOf(out) };

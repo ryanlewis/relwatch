@@ -274,9 +274,10 @@ Markdown is escaped the way the HTML is. Release titles and LLM summaries are
 upstream text, and a newline plus a `## ` in a title would otherwise open a
 section a reader has no way to tell from one relwatch wrote.
 
-Control characters become spaces, because the CLI prints this to a terminal, and
-invisible characters that reorder or hide text are dropped. A link is
-percent-encoded where markdown would misread it. JSON keeps the text as it
+Control characters become spaces, because the CLI prints this to a terminal.
+Characters that render as nothing are dropped, because they can reorder or hide
+text. The joiners and selectors that emoji and some scripts need are kept, up to
+two in a row. A link is percent-encoded where markdown would misread it. JSON keeps the text as it
 arrived. In every format, a link that is not a well-formed `http(s)` URL or a
 path on this origin is left out.
 

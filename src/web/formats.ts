@@ -144,11 +144,14 @@ export function rosterJson(view: RosterView): Record<string, unknown> {
 // `&` counts only where it would be read as an entity, so "AT&T" stays itself.
 const INLINE_SPECIALS = /[\\`*_[\]|<~]|&(?=#?\w+;)/g;
 
-// Bidi controls, zero-width characters and tag characters: they show nothing,
-// but reorder what a person sees or carry text only a model reads. The joiners
-// U+200C and U+200D stay, because emoji and some scripts are spelled with them.
+// Everything Unicode says renders as nothing: bidi controls, zero-width
+// characters, fillers, tags. They reorder what a person sees, or carry text only
+// a model reads. The joiners and the emoji selectors stay, because emoji and
+// some scripts are spelled with them, but no more than two in a row: a longer
+// run spells nothing, and is somewhere to hide a message.
 const INVISIBLE =
-  /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
+  /(?![\uFE0E\uFE0F\u200C\u200D])[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/gu;
+const JOINER_RUN = /(?<=[\uFE0E\uFE0F\u200C\u200D]{2})[\uFE0E\uFE0F\u200C\u200D]+/g;
 
 /**
  * Flatten and escape one upstream value for use *within* a line.
@@ -164,10 +167,8 @@ const INVISIBLE =
  */
 export function inline(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
-  return oneLine(String(value).replaceAll(INVISIBLE, "").replaceAll(/\p{Cc}/gu, " ")).replaceAll(
-    INLINE_SPECIALS,
-    (c) => `\\${c}`,
-  );
+  const visible = String(value).replaceAll(INVISIBLE, "").replaceAll(JOINER_RUN, "");
+  return oneLine(visible.replaceAll(/\p{Cc}/gu, " ")).replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
 }
 
 /**
@@ -189,33 +190,47 @@ const percent = (s: string): string =>
   s.replaceAll(/./gs, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 /**
- * A `safeUrl` result, for use as a bare link at the end of a line.
+ * Percent-encode each run of a delimiter that a later one on the line could
+ * close. `closer` matches up to the end of the last one that can; it is found
+ * once, because looking for one per run is quadratic.
+ */
+function unpair(link: string, after: string, opener: RegExp, closer: RegExp): string {
+  const closed = closer.exec(link + after)?.[0].length ?? 0;
+  return link.replaceAll(opener, (run, at: number) =>
+    at + run.length < closed ? percent(run) : run,
+  );
+}
+
+/**
+ * A `safeUrl` result, for use as a bare link. `after` is the rest of its line.
  *
  * Percent-encoded where `inline` would use a backslash, because a backslash is
  * part of a URL to whoever copies it. Only what would do harm is touched, so an
- * ordinary URL, `_` and `()` included, comes out byte-identical.
+ * ordinary URL, `_`, `~` and `()` included, comes out byte-identical.
  */
-export function markdownUrl(link: string): string {
-  // Raw HTML, code and emphasis; `](` makes a link, and the `;` completes an
-  // entity. A `~` strikes through only as one of a pair, so `/~user/` stays.
-  const encoded = link
-    .replaceAll(/[<>`*]|\](?=\()|(?<=&#?\w+);/g, percent)
-    .replaceAll("~", link.indexOf("~") === link.lastIndexOf("~") ? "~" : "%7E");
-  // An underscore opens emphasis only after punctuation, and only if a later one
-  // can close it. The `_` of `/_next/release_notes` does not. The last closer is
-  // found once, because looking for one per underscore is quadratic.
-  const closed = /^.*_(?![\p{L}\p{N}_])/u.exec(encoded)?.[0].length ?? 0;
+export function markdownUrl(link: string, after = ""): string {
+  // Raw HTML, code, emphasis and table cells; `](` makes a link, and the `;`
+  // completes an entity.
+  let out = link.replaceAll(/[<>`*|]|\](?=\()|(?<=&#?\w+);/g, percent);
+  // An underscore opens emphasis only after punctuation and closes it only
+  // before some, so the one in `/_next/release_notes` does neither. A tilde
+  // between two letters does both, but the one in `/~user/` only opens.
+  out = unpair(out, after, /(?<![\p{L}\p{N}_])_+/gu, /^.*_(?![\p{L}\p{N}_])/u);
+  out = unpair(out, after, /~+/g, /^.*(?:(?<=[\p{L}\p{N}])~|~(?![\p{L}\p{N}~]))/u);
   return (
-    encoded
-      .replaceAll(/(?<![\p{L}\p{N}_])_+/gu, (run, at: number) =>
-        at + run.length < closed ? percent(run) : run,
-      )
+    out
       // Linkifiers leave trailing punctuation out of the link, and a `)` with no
       // partner. A trailing `?` stays: encoded, it would be part of the path. So
       // does anything ending a bare host, where `:` encoded is not a port.
       .replace(/(?<!^https?:\/\/[^/?#]*)[!.,:;_~'"]$/i, percent)
       .replace(/\)$/, (c) => (link.split(")").length > link.split("(").length ? percent(c) : c))
   );
+}
+
+/** An app's ref: a feed's is a URL, and a repo's is `owner/repo`. */
+function appRef(app: App, after = ""): string {
+  const link = /^https?:/i.test(app.ref) ? safeUrl(app.ref) : null;
+  return link === null ? inline(app.ref) : markdownUrl(link, after);
 }
 
 /** Blank-line-separated blocks. Empty ones drop out, so no stray double rules. */
@@ -311,11 +326,12 @@ export function appMarkdown(view: AppView): string {
   const { app } = view;
   const { total, inbox, dismissed, history } = view.tallies;
   const shown = shownHistory(view);
-  const home = safeUrl(app.homepage);
+  const link = safeUrl(app.homepage);
+  const home = link === null ? "" : ` · ${markdownUrl(link)}`;
 
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
-    `${inline(app.kind)} · ${inline(app.ref)}${home === null ? "" : ` · ${markdownUrl(home)}`}`,
+    `${inline(app.kind)} · ${appRef(app, home)}${home}`,
     `${total} release${total === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
       ? total === 0
@@ -338,7 +354,7 @@ export function rosterMarkdown(view: RosterView): string {
   const { apps, counts } = view;
   const rows = apps.map(
     (a) =>
-      `| ${a.id} | ${inline(a.name)} | ${inline(a.kind)} | ${inline(a.ref)} | ${a.active ? "active" : "removed"} |`,
+      `| ${a.id} | ${inline(a.name)} | ${inline(a.kind)} | ${appRef(a)} | ${a.active ? "active" : "removed"} |`,
   );
 
   return `${blocks(

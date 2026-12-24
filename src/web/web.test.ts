@@ -124,12 +124,24 @@ describe("safeUrl", () => {
   });
 
   test("drops a URL with whitespace, control or invisible characters inside it", () => {
-    for (const c of ["\n", "\r", "\t", " ", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u202e", "\u200b"]) {
+    for (const c of ["\n", "\r", "\t", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u202e", "\u200b", "\u3164", "\u{e0100}"]) {
       expect(safeUrl(`https://example.com/a${c}b`)).toBeNull();
       expect(safeUrl(`/a${c}b`)).toBeNull();
     }
     // Feeds pad and wrap <link>; that is not part of the URL.
     expect(safeUrl("\n  https://example.com/a\n")).toBe("https://example.com/a");
+  });
+
+  test("percent-encodes a space or a joiner, which a browser would follow", () => {
+    expect(safeUrl("https://example.com/downloads/Release Notes 1.2.html")).toBe(
+      "https://example.com/downloads/Release%20Notes%201.2.html",
+    );
+    expect(safeUrl("https://example.com/می\u200cخواهم")).toBe("https://example.com/می%E2%80%8Cخواهم");
+    expect(safeUrl("https://example.com/👩\u200d💻❤\ufe0f")).toBe(
+      "https://example.com/👩%E2%80%8D💻❤%EF%B8%8F",
+    );
+    expect(safeUrl("https://exa mple.com/")).toBeNull();
+    expect(safeUrl("/a b")).toBeNull();
   });
 
   test("drops a path that a browser would take to another origin", () => {
