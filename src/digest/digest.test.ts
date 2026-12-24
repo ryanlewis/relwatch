@@ -340,13 +340,15 @@ describe("notify", () => {
   });
 
   test("reports a missing key file rather than throwing", async () => {
-    stubHubbub(() => ({ status: 202 }));
-    // No `key` option, and no key file on a laptop — this must be a returned
-    // error, not an exception escaping the digest job.
+    const calls = stubHubbub(() => ({ status: 202 }));
+    // No `key` option, and test-env.ts points the key file somewhere that cannot
+    // exist — this must be a returned error, not an exception escaping the digest
+    // job.
     const result = await notify({ title: "t", message: "m" }, { base: BASE });
     expect(result.ok).toBe(false);
     expect(result.status).toBe(0);
-    expect(result.error).toBeDefined();
+    expect(result.error).toContain("/dev/null/hubbub-key");
+    expect(calls).toHaveLength(0);
   });
 
   test("says so plainly when no hub is configured", async () => {
