@@ -98,12 +98,11 @@ route belongs in the builder, not in the route.
 Markdown has no escaping story the way HTML does, so `inline()` is applied to
 every interpolated value, exactly as the `html` tag is, and `lineStart()` to one
 that begins a line. It flattens whitespace, through the `oneLine` it shares with
-the digest's text part, *before* escaping:
-the dangerous character is the newline, because a title
-carrying one and a `## ` opens a section a reader cannot tell from ours. URLs
-are the exception: `safeUrl` decides what may be printed at all, and
-`markdownUrl` percent-encodes the rest, because a backslash would become part of
-the link.
+the digest's text part, *before* escaping: the dangerous character is the
+newline, because a title carrying one and a `## ` opens a section a reader
+cannot tell from ours. URLs are the exception: `safeUrl` decides what may be
+printed at all, and `markdownUrl` percent-encodes the rest, because a backslash
+would become part of the link.
 
 ### The CLI (`src/cli.ts`)
 
@@ -210,9 +209,9 @@ the expected answer, not `200`; `207` requires reading the per-channel map.
 
 `emailed_at` is marked only for the ids actually included, so anything the size
 cap dropped rolls into the next send. A release too big on its own is shortened
-instead: dropped, it would come back every day and hold up the rest.
-Byte budgets are counted in bytes, not
-characters: the caps are byte caps and titles carry emoji.
+instead: dropped, it would come back every day and hold up the rest. Byte
+budgets are counted in bytes, not characters: the caps are byte caps and titles
+carry emoji.
 
 ### Scheduler (`src/scheduler.ts`)
 

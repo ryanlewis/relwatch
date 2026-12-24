@@ -397,9 +397,8 @@ built it. If the binary reports any other version, the script deletes it and
 fails. The check runs the binary, so build on Linux x86-64.
 
 The compiled binary is roughly 110 MB, nearly all of it Bun, and never
-delta-compresses, so it is a deploy
-artefact rather than something to commit — `.gitignore` keeps both compile
-targets out for that reason.
+delta-compresses, so it is a deploy artefact rather than something to commit —
+`.gitignore` keeps both compile targets out for that reason.
 
 Copy `example/relwatch.service` to `/etc/systemd/system/`, fill in the
 placeholders, and start it. Behind a reverse proxy, set `RW_BASE_PATH` to match
