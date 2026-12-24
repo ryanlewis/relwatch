@@ -181,10 +181,13 @@ describe("mounted under a prefix", () => {
   const BASE = "/releases";
   let dashboard: Dashboard;
   let send: Send;
+  /** Every page as first served: a test that dismisses the release takes its forms away. */
+  let pages: string[];
 
   beforeAll(async () => {
     dashboard = await spawnDashboard({ RW_BASE_PATH: BASE, RW_ADMIN_EMAILS: ADMIN });
     send = (path, init) => fetch(new URL(path, dashboard.url), init);
+    pages = await Promise.all(["/", "/app/1", "/roster"].map((path) => page(BASE + path)));
   });
 
   afterAll(() => dashboard.stop());
@@ -215,8 +218,7 @@ describe("mounted under a prefix", () => {
     expect(await failing(links)).toEqual([]);
   });
 
-  test("every form posts below the prefix", async () => {
-    const pages = await Promise.all(["/", "/app/1", "/roster"].map((path) => page(BASE + path)));
+  test("every form posts below the prefix", () => {
     const actions = pages.flatMap((body) => [...body.matchAll(/action="([^"]*)"/g)].map((m) => m[1]));
     expect(new Set(actions)).toEqual(
       new Set([

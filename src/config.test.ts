@@ -9,6 +9,7 @@ import {
   isBackend,
   normaliseBasePath,
 } from "./config.js";
+import { evalWithEnv } from "./test-eval.js";
 
 // These guards exist to stop a systemd typo becoming a silent misbehaviour, so
 // the garbage cases matter more here than the happy paths.
@@ -133,6 +134,56 @@ describe("isBackend", () => {
     for (const b of BACKENDS) expect(isBackend(b)).toBe(true);
     expect(isBackend("gemini")).toBe(false);
     expect(isBackend("")).toBe(false);
+  });
+});
+
+describe("the environment", () => {
+  /** Every setting: a value for its variable, and what the export of config.ts then is. */
+  const SETTINGS: [variable: string, raw: string, name: string, value: unknown][] = [
+    ["RW_DB", "/srv/r.db", "DB_PATH", "/srv/r.db"],
+    ["RW_PORT", "9000", "PORT", 9000],
+    ["RW_HOST", " 127.0.0.1 ", "HOST", "127.0.0.1"],
+    ["RW_BASE_PATH", "releases/", "BASE_PATH", "/releases"],
+    ["RW_ADMIN_EMAILS", " A@Example.com, ,b@example.com,", "ADMIN_EMAILS", ["a@example.com", "b@example.com"]],
+    ["RW_DASHBOARD_URL", "https://r.example//", "DASHBOARD_URL", "https://r.example"],
+    ["RW_TZ", "Pacific/Auckland", "TZ", "Pacific/Auckland"],
+    ["RW_POLL_CRON", "1 * * * *", "POLL_CRON", "1 * * * *"],
+    ["RW_DIGEST_CRON", "2 9 * * *", "DIGEST_CRON", "2 9 * * *"],
+    ["RW_BACKEND", "anthropic", "BACKEND", "anthropic"],
+    ["RW_OPENAI_BASE", "https://o.example/v1", "OPENAI_BASE", "https://o.example/v1"],
+    ["RW_OPENAI_MODEL", "o-1", "OPENAI_MODEL", "o-1"],
+    ["RW_ANTHROPIC_BASE", "https://a.example/v1", "ANTHROPIC_BASE", "https://a.example/v1"],
+    ["RW_ANTHROPIC_MODEL", "a-1", "ANTHROPIC_MODEL", "a-1"],
+    ["RW_ANTHROPIC_API_KEY", " test-key ", "ANTHROPIC_API_KEY", "test-key"],
+    ["RW_LLM_CONCURRENCY", "7", "LLM_CONCURRENCY", 7],
+    ["RW_TIMEOUT", "5s", "LLM_TIMEOUT_MS", 5_000],
+    ["RW_RETRY_ATTEMPTS", "9", "RETRY_ATTEMPTS", 9],
+    ["RW_RETRY_BASE_DELAY_MS", "0", "RETRY_BASE_DELAY_MS", 0],
+    ["RW_GITHUB_TOKEN_FILE", "/srv/token", "GITHUB_TOKEN_FILE", "/srv/token"],
+    ["RW_GITHUB_PER_PAGE", "11", "GITHUB_PER_PAGE", 11],
+    ["RW_BACKFILL_DEPTH", "0", "BACKFILL_DEPTH", 0],
+    ["RW_SOURCE_TIMEOUT", "6s", "SOURCE_TIMEOUT_MS", 6_000],
+    ["RW_USER_AGENT", "test/1", "USER_AGENT", "test/1"],
+    ["RW_HUBBUB_BASE", "https://h.example/", "HUBBUB_BASE", "https://h.example"],
+    ["RW_HUBBUB_KEY_FILE", "/srv/key", "HUBBUB_KEY_FILE", "/srv/key"],
+    ["RW_MAX_HTML_BYTES", "2048", "MAX_HTML_BYTES", 2_048],
+    ["RW_DRY_RUN", "1", "DRY_RUN", true],
+  ];
+
+  test("reaches every setting under the name the README gives it", async () => {
+    const env = Object.fromEntries(SETTINGS.map(([variable, raw]) => [variable, raw]));
+    const printed = evalWithEnv(
+      env,
+      `import * as config from "./config.ts";
+       console.log(JSON.stringify({ ...config, line: config.describeConfig() }));`,
+    );
+    const expected = Object.fromEntries(SETTINGS.map(([, , name, value]) => [name, value]));
+    expect(JSON.parse(printed)).toMatchObject(expected);
+    expect(printed).toContain("dry-run=on");
+
+    const readme = await Bun.file(`${import.meta.dir}/../README.md`).text();
+    const rows = [...readme.matchAll(/^\| `(RW_\w+)` \|/gm)].map(([, variable]) => variable);
+    expect(new Set(rows)).toEqual(new Set(Object.keys(env)));
   });
 });
 

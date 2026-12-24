@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Store, type ReleaseWithApp, type Verdict } from "../db.js";
 import { evalWithEnv } from "../test-eval.js";
 import { clampBytes } from "../text.js";
 import { checkQuiet, runDigest } from "./index.js";
 import { renderDigest } from "./render.js";
-import { alert, notify, sendDigest } from "./send.js";
+import { alert, notify, readHubbubKey, sendDigest } from "./send.js";
 
 const KEY = "test-key";
 const BASE = "https://notify.test";
@@ -17,6 +20,7 @@ afterEach(() => {
 interface Captured {
   url: string;
   auth: string | undefined;
+  contentType: string | undefined;
   body: Record<string, unknown>;
 }
 
@@ -43,6 +47,7 @@ function stubHubbub(
     calls.push({
       url: requestUrl(input),
       auth: new Headers(init?.headers).get("authorization") ?? undefined,
+      contentType: new Headers(init?.headers).get("content-type") ?? undefined,
       body,
     });
     const r = responder(body);
@@ -198,12 +203,15 @@ describe("renderDigest", () => {
     const digest = renderDigest([
       release({
         app_name: "<script>alert(1)</script>",
+        tag: "<i>v1</i>",
         summary: "</div><script>alert(1)</script>",
         url: "javascript:alert(1)",
         highlights: ["<b>x</b>"],
       }),
     ]);
     expect(digest.html).not.toContain("<script>alert(1)</script>");
+    expect(digest.html).not.toContain("<i>");
+    expect(digest.html).not.toContain("<b>x");
     expect(digest.html).not.toContain("javascript:alert(1)");
     expect(digest.html).toContain("&lt;script&gt;");
   });
@@ -451,6 +459,7 @@ describe("notify", () => {
     expect(result.ok).toBe(true);
     expect(calls[0]?.url).toBe(`${BASE}/v1/notify`);
     expect(calls[0]?.auth).toBe(`Bearer ${KEY}`);
+    expect(calls[0]?.contentType).toBe("application/json");
     expect(calls[0]?.body["title"]).toBe("t");
   });
 
@@ -531,6 +540,39 @@ describe("notify", () => {
     expect(result.error).toContain("ECONNREFUSED");
   });
 
+  test("gives up on a hub that never answers, after one request", async () => {
+    // croner skips every digest that comes due while one is still waiting.
+    let requests = 0;
+    install((_input, init) => {
+      requests++;
+      return init?.signal?.aborted ? Promise.reject(init.signal.reason) : Promise.resolve(new Response());
+    });
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() =>
+      AbortSignal.abort(new Error("timed out")),
+    );
+    try {
+      const result = await notify({ title: "t", message: "m" }, { key: KEY, base: BASE });
+      expect(result).toEqual({ ok: false, status: 0, error: "timed out" });
+      expect(timeout.mock.calls).toEqual([[10_000]]);
+      expect(requests).toBe(1);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  test("reads the key without its newline, and refuses an empty file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "relwatch-key-test-"));
+    try {
+      const path = join(dir, "key");
+      writeFileSync(path, `${KEY}\n`);
+      expect(readHubbubKey(path)).toBe(KEY);
+      writeFileSync(path, "\n");
+      expect(() => readHubbubKey(path)).toThrow(path);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
   test("reports a missing key file rather than throwing", async () => {
     const calls = stubHubbub(() => ({ status: 202 }));
     // No `key` option, and test-env.ts points the key file somewhere that cannot
@@ -563,6 +605,7 @@ describe("sendDigest", () => {
     await sendDigest(digest, { key: KEY, base: BASE, dryRun: false });
 
     const body = calls[0]!.body;
+    expect(body["title"]).toBe("Release digest — 1 release (1 major)");
     expect(body["channels"]).toEqual(["email"]);
     expect(String(body["html"])).toStartWith("<!doctype");
     expect(body["message"]).toBe(digest.message);
@@ -575,7 +618,9 @@ describe("sendDigest", () => {
     expect(result.dryRun).toBe(true);
     expect(result.ok).toBe(true);
     expect(calls).toHaveLength(0);
-    expect(await Bun.file(result.path!).text()).toStartWith("<!doctype");
+    const written = Bun.file(result.path!);
+    expect(await written.text()).toStartWith("<!doctype");
+    await written.delete();
   });
 });
 
@@ -612,9 +657,11 @@ describe("runDigest", () => {
 
   test("sends and marks emailed on a 2xx", async () => {
     const store = storeWithReleases(["major", "maintenance"]);
-    stubHubbub(() => ({ status: 202 }));
+    const calls = stubHubbub(() => ({ status: 202 }));
 
-    const result = await runDigest(store, { key: KEY, base: BASE, dryRun: false });
+    const now = new Date("2026-07-26T08:00:00Z");
+    const result = await runDigest(store, { key: KEY, base: BASE, dryRun: false, now });
+    expect(calls[0]?.body["html"]).toContain("2026-07-26");
     expect(result.sent).toBe(2);
     expect(store.digestSet()).toHaveLength(0);
     store.close();
@@ -645,6 +692,7 @@ describe("runDigest", () => {
     expect(calls).toHaveLength(2);
     expect(calls[1]?.body["channels"]).toEqual(["ntfy"]);
     expect(calls[1]?.body["priority"]).toBe("high");
+    expect(calls[1]?.body["message"]).toMatch(/boom.*\b1 releases? roll/);
     store.close();
   });
 
@@ -702,7 +750,8 @@ describe("runDigest", () => {
     for (let i = 0; i < 40; i++) {
       const row = store.insertRelease({ app_id: app.id, ext_id: `r${i}`, tag: `v${i}` })!;
       store.saveTriage(row.id, {
-        verdict: "maintenance",
+        // The majors are the oldest, so the store hands them over last.
+        verdict: i < 3 ? "major" : "maintenance",
         summary: "s",
         breaking: false,
         highlights: [],
@@ -710,16 +759,25 @@ describe("runDigest", () => {
     }
     stubHubbub(() => ({ status: 202 }));
 
-    const result = await runDigest(store, {
-      key: KEY,
-      base: BASE,
-      dryRun: false,
-      maxHtmlBytes: 6_000,
-    });
+    const warn = spyOn(console, "warn");
+    try {
+      const result = await runDigest(store, {
+        key: KEY,
+        base: BASE,
+        dryRun: false,
+        maxHtmlBytes: 6_000,
+      });
 
-    expect(result.sent).toBeLessThan(40);
-    // Whatever was dropped is still pending, so it lands in the next digest.
-    expect(store.digestSet()).toHaveLength(40 - result.sent);
+      expect(result.sent).toBeLessThan(40);
+      // Whatever was dropped is still pending, so it lands in the next digest,
+      // and it is what the email left out: never a major while there is another.
+      const pending = store.digestSet();
+      expect(pending).toHaveLength(40 - result.sent);
+      expect(pending.filter((r) => r.verdict === "major")).toEqual([]);
+      expect(warn.mock.calls.join()).toContain(`dropped ${pending.length} releases`);
+    } finally {
+      warn.mockRestore();
+    }
     store.close();
   });
 });
@@ -739,9 +797,10 @@ describe("checkQuiet", () => {
 
   test("stays silent while polling is recent", async () => {
     const store = new Store(":memory:");
-    store.markPolled();
+    store.markPolled("2026-07-26T08:00:00.000Z");
     const calls = stubHubbub(() => ({ status: 202 }));
-    expect(await checkQuiet(store, { key: KEY, base: BASE, dryRun: false })).toBe(false);
+    const now = new Date("2026-07-27T07:59:00Z");
+    expect(await checkQuiet(store, { key: KEY, base: BASE, dryRun: false, now })).toBe(false);
     expect(calls).toHaveLength(0);
     store.close();
   });
@@ -761,12 +820,13 @@ describe("checkQuiet", () => {
 
   test("alerts once no poll has completed past the threshold", async () => {
     const store = storeWithReleases(["major"]);
-    store.markPolled();
+    store.markPolled("2026-07-26T08:00:00.000Z");
     const calls = stubHubbub(() => ({ status: 202 }));
 
-    const later = new Date(Date.now() + 25 * 60 * 60 * 1000);
+    const later = new Date("2026-07-27T08:00:00Z");
     expect(await checkQuiet(store, { key: KEY, base: BASE, dryRun: false, now: later })).toBe(true);
     expect(calls[0]?.body["channels"]).toEqual(["ntfy"]);
+    expect(calls[0]?.body["message"]).toContain("for 24h");
     store.close();
   });
 });
