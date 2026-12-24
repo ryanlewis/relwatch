@@ -422,7 +422,9 @@ bun test --test-name-pattern "dismiss"
 
 363 tests, all offline: HTTP goes through a typed `fetch` stub, triage through
 a stub provider or an injected `generate`, delivery through a stubbed hub.
-Coverage thresholds are enforced in `bunfig.toml`, so erosion fails the run.
+`bun run check` and `bun run test` fail when any file has less than 90% of its
+lines or functions covered; a bare or filtered `bun test` does not check. A file
+that no test loads is not listed at all.
 
 `bunfig.toml` also refuses any package version published less than seven days
 ago. To take an urgent fix sooner, exempt the exact version you have checked,

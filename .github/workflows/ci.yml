@@ -136,10 +136,11 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
-      # Coverage thresholds live in bunfig.toml, so erosion fails here rather
-      # than being noticed a quarter later.
+      # The script, not a bare `bun test`: it asks for coverage, and the minimum
+      # in bunfig.toml applies only then. Erosion fails here rather than being
+      # noticed a quarter later.
       - name: Test
-        run: bun test
+        run: bun run test
 
       # The deploy artefact is a compiled single-file binary. Catching a
       # compile break in CI beats catching it mid-deploy; the output is

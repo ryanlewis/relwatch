@@ -8,8 +8,8 @@
     "start": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware",
-    "test": "bun test",
-    "check": "bun run lint && bun run typecheck && bun test",
+    "test": "bun test --coverage",
+    "check": "bun run lint && bun run typecheck && bun run test",
     "build": "bun build --compile --outfile relwatch src/index.ts",
     "build:linux": "rm -f relwatch-linux && v=$(cat .bun-version) && mise exec bun@$v -- bun build --compile --target=bun-linux-x64 --outfile relwatch-linux src/index.ts && { got=$(BUN_BE_BUN=1 ./relwatch-linux --version) && echo \"relwatch-linux embeds bun $got, .bun-version is $v\" && [ \"$got\" = \"$v\" ] || { rm -f relwatch-linux; exit 1; }; }"
   },

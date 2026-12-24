@@ -12,13 +12,26 @@ minimumReleaseAge = 604800
 [test]
 # Sets the env the suite needs before config.ts reads it. See the file.
 preload = ["./src/test-env.ts"]
-coverage = true
+# Coverage is asked for by flag, in package.json's `test` script, and not turned
+# on here. The minimum below is applied to every run that measures coverage, so a
+# filtered run (one file, one test name) would exit 1 with no failed test and no
+# reason given.
 coverageReporter = ["text", "lcov"]
-# The goal is 90-95%+. Thresholds are enforced, so a drop fails `bun test`
-# rather than quietly eroding.
-coverageThreshold = { line = 0.90, function = 0.90 }
+# The goal is 90-95%+. The minimum is per file, not for the total, so one file's
+# drop fails `bun run test` however well the rest is covered.
+#
+# The keys are `lines` and `functions`. Bun ignores any other without a warning,
+# and with `line` and `function` nothing was enforced: after touching this, set
+# one to 0.99 and see the run fail.
+#
+# A file that no test loads is not in the table at all, so it cannot fall below
+# the minimum. src/web/server.ts is one today: only index.ts imports it.
+coverageThreshold = { lines = 0.90, functions = 0.90 }
 # index.ts is the systemd entrypoint: it starts a listener and wires crons, so
 # importing it under test would boot the service. Its logic lives in the modules
 # it calls, which are covered directly.
+#
+# scripts/ is left out because its mains are tested as subprocesses, which
+# coverage cannot see. The pattern is a glob: a bare "scripts/" matches nothing.
 coverageSkipTestFiles = true
-coveragePathIgnorePatterns = ["src/index.ts", "src/test-env.ts", "scripts/"]
+coveragePathIgnorePatterns = ["src/index.ts", "src/test-env.ts", "scripts/**"]
