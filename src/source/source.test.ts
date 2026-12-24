@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SOURCE_TIMEOUT_MS } from "../config.js";
+import { evalWithEnv } from "../test-eval.js";
 import { GitHubSource, parseRepoRef, readGitHubToken, resetGitHubTokenCache } from "./github.js";
 import { parseFeed, RssSource } from "./rss.js";
 import {
@@ -290,8 +295,11 @@ describe("GitHubSource", () => {
 
   test("raises SourceError carrying the status on a non-2xx", async () => {
     const source = new GitHubSource();
-    stubFetch(() => ({ status: 404, body: "{}" }));
-    expect(await rejection(source.fetch("o/r", {}))).toBeInstanceOf(SourceError);
+    // A body that parses, so that only the status can be what raises.
+    stubFetch(() => ({ status: 404, body: "[]" }));
+    const missing = await rejection(source.fetch("o/r", {}));
+    expect(missing).toBeInstanceOf(SourceError);
+    expect(String(missing)).toContain("GitHub 404");
 
     // 403 is how the rate limit shows up; the poller logs the status.
     stubFetch(() => ({ status: 403, body: "{}" }));
@@ -361,6 +369,27 @@ describe("GitHubSource", () => {
     // The "no keys on disk" property: unauthenticated is the normal state.
     expect(calls[0]?.headers["authorization"]).toBeUndefined();
     expect(readGitHubToken()).toBeNull();
+  });
+
+  test("sends the token in the file", () => {
+    // Dropped, nothing fails: the poller carries on at the anonymous quota.
+    const dir = mkdtempSync(join(tmpdir(), "relwatch-token-test-"));
+    try {
+      const file = join(dir, "github-token");
+      writeFileSync(file, "made-up-token\n");
+      const sent = evalWithEnv(
+        { RW_GITHUB_TOKEN_FILE: file },
+        `import { GitHubSource } from "./source/github.ts";
+         globalThis.fetch = (_url, init) => {
+           console.log(new Headers(init.headers).get("authorization"));
+           return Promise.resolve(new Response("[]"));
+         };
+         await new GitHubSource().fetch("o/r", {});`,
+      );
+      expect(sent).toBe("Bearer made-up-token");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -834,6 +863,27 @@ describe("a request that gets no answer", () => {
     const err = await rejection(source.fetch(source.kind === "github" ? "o/r" : "https://x.test/feed", {}));
     expect(err).toBeInstanceOf(SourceError);
     expect(err).toHaveProperty("message", "Unable to connect");
+  });
+
+  test.each([new GitHubSource(), new RssSource()])("is given up on after the configured wait ($kind)", async (source) => {
+    // The poll walks the roster one app at a time, so a host that accepts the
+    // connection and says nothing would hold up every app behind it.
+    globalThis.fetch = Object.assign(
+      (_input: string | Request | URL, init?: RequestInit) =>
+        init?.signal?.aborted ? Promise.reject(init.signal.reason) : Promise.resolve(new Response("[]")),
+      { preconnect: realFetch.preconnect },
+    );
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() =>
+      AbortSignal.abort(new Error("timed out")),
+    );
+    try {
+      const err = await rejection(source.fetch(source.kind === "github" ? "o/r" : "https://x.test/feed", {}));
+      expect(err).toBeInstanceOf(SourceError);
+      expect(err).toHaveProperty("message", "timed out");
+      expect(timeout.mock.calls).toEqual([[SOURCE_TIMEOUT_MS]]);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 
