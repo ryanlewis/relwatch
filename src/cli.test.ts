@@ -1,12 +1,20 @@
 // The CLI. Its whole job is argv — the rendering is `web/formats.ts`, already
 // covered there — so these lean on the parsing, the exit codes, and the one
 // property that matters: that it answers the same question the routes do.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { runCli, USAGE } from "./cli.js";
 import { Store } from "./db.js";
 import { handle } from "./web/routes.js";
 
 const NOW = Date.parse("2026-08-01T09:00:00.000Z");
+
+// One directory for every file these tests make, so that removing it takes the
+// -wal and -shm files SQLite leaves beside a database with it.
+const tmp = mkdtempSync(join(tmpdir(), "relwatch-cli-test-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
 interface Fixture {
   store: Store;
@@ -261,7 +269,7 @@ describe("the CLI and the HTTP surface", () => {
 // --- read-only store -------------------------------------------------------
 
 describe("a read-only store", () => {
-  const dbPath = `/tmp/relwatch-cli-test-${process.pid}.db`;
+  const dbPath = join(tmp, "readonly.db");
 
   test("reads a database the service has open, and refuses to write it", () => {
     const writable = new Store(dbPath);
@@ -280,5 +288,74 @@ describe("a read-only store", () => {
   test("refuses a path that isn't there rather than creating an empty one", () => {
     expect(() => new Store(`${dbPath}.missing`, { readonly: true })).toThrow();
     expect(Bun.file(`${dbPath}.missing`).size).toBe(0);
+  });
+});
+
+// --- delivery through a pipe -----------------------------------------------
+
+// These run the real entrypoint: what is under test is how the process ends,
+// which `runCli` returning a string cannot show. The shell supplies the pipe,
+// because a reader inside this process would drain it as soon as it filled.
+describe("output through a pipe", () => {
+  const PIPE_BUFFER = 64 * 1024;
+  const RELEASES = 200;
+  const dbPath = join(tmp, "pipe.db");
+
+  const store = new Store(dbPath);
+  const app = store.upsertApp({ name: "Neovim", kind: "github", ref: "neovim/neovim" });
+  for (let i = 0; i < RELEASES; i++) {
+    const release = store.insertRelease({ app_id: app.id, ext_id: `r${i}`, tag: `v0.${i}.0` })!;
+    store.saveTriage(release.id, {
+      verdict: "interesting",
+      summary: "Long enough to fill a pipe. ".repeat(20),
+      breaking: false,
+      highlights: [],
+    });
+  }
+  store.close();
+
+  /**
+   * Run `relwatch ...argv | reader`. `pipe` is a shell redirection saying what
+   * goes down the pipe; `code` is relwatch's own, not the reader's.
+   */
+  async function pipeInto(reader: string, argv: string[], pipe = "") {
+    const codeFile = join(tmp, "code");
+    const script = `code=$1; shift; { "$@" ${pipe}; echo $? > "$code"; } | { ${reader}; }`;
+    const relwatch = [process.execPath, join(import.meta.dir, "index.ts"), ...argv];
+    const proc = Bun.spawn(["sh", "-c", script, "sh", codeFile, ...relwatch], {
+      // Bun loads a .env from the working directory, and the host's settings
+      // are not this test's business.
+      cwd: tmp,
+      env: { ...process.env, RW_DB: dbPath },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [output, stderr] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    await proc.exited;
+    return { output, stderr, code: Number(await Bun.file(codeFile).text()) };
+  }
+
+  const SLOW = "sleep 0.3; cat";
+
+  test("a slow reader gets all of the output", async () => {
+    const { output, stderr, code } = await pipeInto(SLOW, ["inbox", "--json"]);
+    expect(output.length).toBeGreaterThan(PIPE_BUFFER);
+    expect(releasesOf(parsedJson(output))).toHaveLength(RELEASES);
+    expect({ stderr, code }).toEqual({ stderr: "", code: 0 });
+  });
+
+  test("a slow reader gets all of an error, and the exit code survives", async () => {
+    const command = "x".repeat(PIPE_BUFFER + 1);
+    const { output, code } = await pipeInto(SLOW, [command], "2>&1");
+    expect(output).toBe(`relwatch: unknown command "${command}"\n\n${USAGE}\n`);
+    expect(code).toBe(1);
+  });
+
+  test("a reader that closes early ends it quietly", async () => {
+    const result = await pipeInto("head -n 1", ["inbox", "--json"]);
+    expect(result).toEqual({ output: "{\n", stderr: "", code: 0 });
   });
 });
