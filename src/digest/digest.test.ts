@@ -319,6 +319,12 @@ describe("renderDigest", () => {
     }
   });
 
+  test("control and invisible characters stay out of the text part", () => {
+    const text = "a\x1b[2Jb\x9bc\x7fd\u202ee\u200bf\u3164g\u{e0041}h";
+    const { message } = renderDigest([release({ app_name: text, tag: text, summary: text })]);
+    expect(message).toContain("- a [2Jb c defgh a [2Jb c defgh\n  a [2Jb c defgh");
+  });
+
   test("shortens an oversize release visibly instead of emptying the digest", () => {
     const huge = release({ app_name: "Huge", tag: null, title: "t".repeat(130_000) });
     const others = [release({ app_name: "B" }), release({ app_name: "C" })];

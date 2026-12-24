@@ -144,31 +144,17 @@ export function rosterJson(view: RosterView): Record<string, unknown> {
 // `&` counts only where it would be read as an entity, so "AT&T" stays itself.
 const INLINE_SPECIALS = /[\\`*_[\]|<~]|&(?=#?\w+;)/g;
 
-// Everything Unicode says renders as nothing: bidi controls, zero-width
-// characters, fillers, tags. They reorder what a person sees, or carry text only
-// a model reads. The joiners and the emoji selectors stay, because emoji and
-// some scripts are spelled with them, but no more than two in a row: a longer
-// run spells nothing, and is somewhere to hide a message.
-const INVISIBLE =
-  /(?![\uFE0E\uFE0F\u200C\u200D])[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/gu;
-const JOINER_RUN = /(?<=[\uFE0E\uFE0F\u200C\u200D]{2})[\uFE0E\uFE0F\u200C\u200D]+/g;
-
 /**
  * Flatten and escape one upstream value for use *within* a line.
  *
  * The dangerous character in markdown is the newline: a release title carrying
  * one plus a `## ` opens a section a reader — human or model — cannot tell from
- * one we wrote. So whitespace collapses first, then the characters that change
- * inline rendering are escaped.
- *
- * Control characters go the same way as whitespace. The CLI prints this to a
- * terminal, which obeys an ESC or a C1 byte wherever it finds one. A space
- * rather than nothing, because several of them are line breaks to some readers.
+ * one we wrote. So `oneLine` goes first, then the characters that change inline
+ * rendering are escaped.
  */
 export function inline(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
-  const visible = String(value).replaceAll(INVISIBLE, "").replaceAll(JOINER_RUN, "");
-  return oneLine(visible.replaceAll(/\p{Cc}/gu, " ")).replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
+  return oneLine(String(value)).replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
 }
 
 /**

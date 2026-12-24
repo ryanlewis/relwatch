@@ -25,13 +25,27 @@ export function clampChars(s: string, max: number): string {
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
+// Everything Unicode says renders as nothing: bidi controls, zero-width
+// characters, fillers, tags. They reorder what a person sees, or carry text only
+// a model reads. The joiners and the emoji selectors stay, because emoji and
+// some scripts are spelled with them, but no more than two in a row: a longer
+// run spells nothing, and is somewhere to hide a message.
+const INVISIBLE =
+  /(?![\uFE0E\uFE0F\u200C\u200D])[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/gu;
+const JOINER_RUN = /(?<=[\uFE0E\uFE0F\u200C\u200D]{2})[\uFE0E\uFE0F\u200C\u200D]+/g;
+
 /**
- * Collapse every run of whitespace to one space, for upstream text going into a
- * line-based format, where a newline would let it write lines of its own.
+ * Upstream text for a line-based format: one line, and nothing in it that a
+ * reader cannot see. A newline would let it write lines of its own.
  *
- * U+0085 is named because \s leaves it out, and it is a line break to some
- * readers. U+2028 and U+2029 are already in \s.
+ * Control characters collapse to a space along with the whitespace. A terminal
+ * obeys an ESC or a C1 byte wherever it finds one, and several of the others,
+ * U+0085 among them, are line breaks to some readers though \s leaves them out.
  */
 export function oneLine(s: string): string {
-  return s.replaceAll(/[\s\u0085]+/g, " ").trim();
+  return s
+    .replaceAll(INVISIBLE, "")
+    .replaceAll(JOINER_RUN, "")
+    .replaceAll(/[\s\p{Cc}]+/gu, " ")
+    .trim();
 }
