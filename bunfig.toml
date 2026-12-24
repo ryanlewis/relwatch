@@ -25,7 +25,7 @@ coverageReporter = ["text", "lcov"]
 # one to 0.99 and see the run fail.
 #
 # A file that no test loads is not in the table at all, so it cannot fall below
-# the minimum. src/web/server.ts is one today: only index.ts imports it.
+# the minimum: a new module without a test goes unnoticed.
 coverageThreshold = { lines = 0.90, functions = 0.90 }
 # index.ts is the systemd entrypoint: it starts a listener and wires crons, so
 # importing it under test would boot the service. Its logic lives in the modules

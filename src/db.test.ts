@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +50,60 @@ describe("migrations", () => {
     expect(upgraded.listApps()[0]?.seeded_at).toBeNull();
     upgraded.close();
     rmSync(path, { force: true });
+  });
+
+  test("a start killed part-way through a migration is made good by the next", () => {
+    // SQL without its version runs again, and fails on the table or column it
+    // had already added: a service that can never start. A version without its
+    // SQL is a table that never appears.
+    const dir = mkdtempSync(join(tmpdir(), "relwatch-db-test-"));
+    const path = join(dir, "r.db");
+    /** SIGKILL, so nothing in the process gets to tidy up on its way out. */
+    const startKilledAt = (version: number, when: "before" | "after") => {
+      const code = `
+        import { Database } from "bun:sqlite";
+        import { Store } from "./db.ts";
+        const exec = Database.prototype.exec;
+        const die = () => process.kill(process.pid, "SIGKILL");
+        Database.prototype.exec = function (sql, ...rest) {
+          const recording = sql === "PRAGMA user_version = ${version}";
+          if (recording && "${when}" === "before") die();
+          const result = exec.call(this, sql, ...rest);
+          if (recording) die();
+          return result;
+        };
+        new Store(${JSON.stringify(path)});
+      `;
+      return Bun.spawnSync([process.execPath, "--no-env-file", "-e", code], {
+        cwd: import.meta.dir,
+        env: {},
+      }).signalCode;
+    };
+
+    try {
+      for (let version = 1; version <= SCHEMA_VERSION; version++) {
+        for (const when of ["before", "after"] as const) {
+          expect(startKilledAt(version, when)).toBe("SIGKILL");
+          const db = new Database(path);
+          expect(db.query("PRAGMA user_version").values()).toEqual([[version - 1]]);
+          if (version === 2 && when === "before") {
+            db.exec(`
+              INSERT INTO apps (name, kind, ref, added_at) VALUES ('Repo', 'github', 'a/b', '2026');
+              INSERT INTO releases (app_id, ext_id, fetched_at) VALUES (1, 'r1', '2026');
+            `);
+          }
+          db.close();
+        }
+      }
+
+      const s = new Store(path);
+      expect(pragma(s, "user_version")).toBe(SCHEMA_VERSION);
+      expect(s.counts()).toMatchObject({ apps: 1, releases: 1 });
+      s.markPolled(); // the last migration's table is there
+      s.close();
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
   });
 });
 
@@ -329,6 +384,20 @@ describe("digestSet", () => {
   test("markEmailed of nothing touches nothing", () => {
     const s = freshStore();
     expect(s.markEmailed([])).toBe(0);
+    s.close();
+  });
+
+  test("a release emailed untriaged is not sent again once triage catches up", () => {
+    const s = freshStore();
+    const rel = s.insertRelease({ app_id: seedApp(s).id, ext_id: "r1" })!;
+    s.markEmailed([rel.id]);
+    const sent = s.getRelease(rel.id)?.emailed_at;
+    expect(sent).toBeString();
+
+    s.saveTriageError(rel.id, "timed out");
+    s.saveTriage(rel.id, { verdict: "major", summary: "s", breaking: true, highlights: [] });
+    expect(s.getRelease(rel.id)).toMatchObject({ verdict: "major", emailed_at: sent });
+    expect(s.digestSet()).toHaveLength(0);
     s.close();
   });
 
