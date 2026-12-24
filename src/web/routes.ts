@@ -4,9 +4,8 @@
 // needs no client JavaScript and no build step. That includes app removal:
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
 import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
-import { BASE_PATH } from "../config.js";
 import { deriveAppName } from "../source/index.js";
-import { identify, requireAdmin, url } from "./auth.js";
+import { identify, requireAdmin, returnPath, stripBase, url } from "./auth.js";
 import {
   appJson,
   appMarkdown,
@@ -102,30 +101,7 @@ function dismissResult(
 
 /** After a mutation, bounce back where the user came from. */
 function redirectBack(req: Request, fallback = url("/")): Response {
-  const referer = req.headers.get("referer");
-  let location = fallback;
-  if (referer) {
-    try {
-      // Only the path — an absolute Referer from another origin must not turn
-      // this into an open redirect.
-      const parsed = new URL(referer);
-      location = parsed.pathname + parsed.search;
-    } catch {
-      location = fallback;
-    }
-  }
-  return new Response(null, { status: 303, headers: { location } });
-}
-
-/**
- * Strip the mount prefix so route matching is written against clean paths.
- * Returns null when the request is outside this app's sub-path.
- */
-export function stripBase(pathname: string): string | null {
-  if (BASE_PATH === "") return pathname;
-  if (pathname === BASE_PATH) return "/";
-  if (pathname.startsWith(`${BASE_PATH}/`)) return pathname.slice(BASE_PATH.length);
-  return null;
+  return new Response(null, { status: 303, headers: { location: returnPath(req, fallback) } });
 }
 
 export async function handle(req: Request, ctx: RouteContext): Promise<Response> {
@@ -141,12 +117,17 @@ export async function handle(req: Request, ctx: RouteContext): Promise<Response>
 
   const { store } = ctx;
   const method = req.method.toUpperCase();
+  // A link checker or uptime probe sends HEAD, and a 404 there reads as the page
+  // being gone. The server drops the body, so the answer is GET's.
+  const isRead = method === "GET" || method === "HEAD";
 
-  if (method === "GET" && path === "/") return inbox(req, ctx, requestUrl);
-  if (method === "GET" && path === "/roster") return roster(req, ctx, requestUrl);
+  // A page added here needs adding to PAGE in auth.ts, or a form on it returns
+  // to the inbox.
+  if (isRead && path === "/") return inbox(req, ctx, requestUrl);
+  if (isRead && path === "/roster") return roster(req, ctx, requestUrl);
 
   const appMatch = /^\/app\/(\d+)$/.exec(path);
-  if (method === "GET" && appMatch) {
+  if (isRead && appMatch) {
     return appPage(req, ctx, Number(appMatch[1]), requestUrl);
   }
 

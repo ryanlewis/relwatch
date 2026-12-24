@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { BASE_PATH } from "../config.js";
 import { Store } from "../db.js";
-import { identify, loginUrl, requireAdmin, url } from "./auth.js";
+import { identify, loginUrl, requireAdmin, stripBase, url } from "./auth.js";
 import { h, html, layout, raw, safeUrl, timeAgo } from "./html.js";
-import { defaultName, handle, stripBase } from "./routes.js";
+import { defaultName, handle } from "./routes.js";
 
 // Matches src/test-env.ts, which puts this address in RW_ADMIN_EMAILS.
 const ADMIN = "admin@example.com";
@@ -196,9 +196,10 @@ describe("requireAdmin", () => {
 });
 
 describe("loginUrl", () => {
-  test("round-trips the current path so login returns the user where they were", () => {
-    const target = loginUrl(req("/roster"));
-    expect(target).toContain(encodeURIComponent(url("/roster")));
+  test("round-trips the page the form was on so login returns the user there", () => {
+    const referer = `http://localhost${url("/roster")}`;
+    const target = loginUrl(req("/api/apps", { method: "POST", headers: { referer } }));
+    expect(target).toEndWith(`?redirect=${encodeURIComponent(url("/roster"))}`);
   });
 });
 
@@ -790,8 +791,7 @@ describe("POST /api/releases/:id/dismiss", () => {
       }),
       { store },
     );
-    expect(res.headers.get("location")).toBe("/phish");
-    expect(res.headers.get("location")).not.toContain("evil.example.com");
+    expect(res.headers.get("location")).toBe(url("/"));
     store.close();
   });
 
