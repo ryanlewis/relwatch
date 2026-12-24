@@ -8,7 +8,7 @@ import { BACKFILL_DEPTH, GITHUB_PER_PAGE } from "./config.js";
 import type { App, Release, Store } from "./db.js";
 import { GitHubSource } from "./source/github.js";
 import { RssSource } from "./source/rss.js";
-import { SourceError, toNewRelease, type Source } from "./source/index.js";
+import { SourceError, toNewRelease, type FetchResult, type Source } from "./source/index.js";
 
 export interface PollSummary {
   apps: number;
@@ -42,6 +42,37 @@ export interface PollSummary {
 function isPreSeed(app: App, publishedAt: string | null): boolean {
   if (app.seeded_at === null || publishedAt === null) return false;
   return publishedAt < app.seeded_at;
+}
+
+/**
+ * Warn when releases may lie beyond the page a poll fetched. The ETag stored
+ * with that page means no later poll goes back for them.
+ *
+ * The last entry decides, as the oldest. If it was already stored, or is
+ * history, so should be what lies behind it. Asking that nothing on the page be
+ * stored would miss the page with one known entry near the top: a `nightly`
+ * that stays there, or whatever a backfill has just added. An undated entry
+ * says nothing about its place, so then the whole page has to be news.
+ *
+ * GitHub orders by day but not within one, so a release can be lost behind an
+ * entry already known from the same day, and nothing here sees it. Warning on
+ * any news from the last entry's day would, but it also warns on ordinary days.
+ *
+ * A feed that is itself shorter than a page can lose releases too, but looks
+ * the same as one with few to offer.
+ */
+function warnIfMissed(app: App, { releases, full }: FetchResult, news: Release[]): void {
+  const oldest = releases.at(-1);
+  if (!full || !oldest || !news.some((r) => r.ext_id === oldest.ext_id)) return;
+  if (oldest.published_at === null && news.length < releases.length) return;
+
+  console.warn(
+    `[poll] ${app.kind}:${app.ref}: the oldest of the ${releases.length} releases fetched is new, ` +
+      "so older ones may have been missed — " +
+      (full === "limit"
+        ? `raise RW_GITHUB_PER_PAGE (now ${GITHUB_PER_PAGE}) to fetch them`
+        : "the source gives no more at once, so look for them upstream"),
+  );
 }
 
 export interface PollOptions {
@@ -137,6 +168,7 @@ export async function poll(
       const seeding = app.seeded_at === null;
       // Read before the loop, which would otherwise answer it after one row.
       const hasHistory = store.listAppHistory(app.id, 1).length > 0;
+      const newsBefore = summary.newReleases.length;
 
       for (const fetched of result.releases) {
         // With no date, nothing tells an old entry from a new one. A routine
@@ -158,6 +190,8 @@ export async function poll(
           summary.skipped++;
         }
       }
+
+      if (!opts.backfill) warnIfMissed(app, result, summary.newReleases.slice(newsBefore));
 
       // Only store the ETag once the rows are safely in. Storing it first means
       // a crash mid-insert leaves us with an ETag claiming we have releases we

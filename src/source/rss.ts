@@ -211,14 +211,22 @@ export class RssSource implements Source {
     if (!res.ok) throw new SourceError(`feed ${res.status} for ${ref}`, res.status);
 
     // Relative links are relative to where a redirect ended up.
-    const { releases, complete } = readFeed(await res.text().catch(rethrow), ref, res.url || ref);
+    const { releases, sent, complete } = readFeed(await res.text().catch(rethrow), ref, res.url || ref);
     if (!complete) {
       console.warn(`[source] ${ref}: cut off after ${releases.length} items; the next poll asks for all of it again`);
     }
     const limited = opts.limit === undefined ? releases : releases.slice(0, opts.limit);
     // The ETag of a feed cut short would have the next poll answered with a 304,
     // and the items after the cut never asked for.
-    return { releases: limited, etag: complete ? res.headers.get("etag") : null, notModified: false };
+    const result: FetchResult = {
+      releases: limited,
+      etag: complete ? res.headers.get("etag") : null,
+      notModified: false,
+    };
+    if (opts.limit !== undefined && sent >= opts.limit) {
+      result.full = releases.length > opts.limit ? "limit" : "source";
+    }
+    return result;
   }
 }
 
@@ -227,12 +235,15 @@ export function parseFeed(xml: string, ref: string): FetchedRelease[] {
   return readFeed(xml, ref, ref).releases;
 }
 
-/** `complete` is false when the feed stops, between items, before its end. */
+/**
+ * `sent` counts the feed's items, unusable ones included. `complete` is false
+ * when the feed stops, between items, before its end.
+ */
 function readFeed(
   body: string,
   ref: string,
   url: string,
-): { releases: FetchedRelease[]; complete: boolean } {
+): { releases: FetchedRelease[]; sent: number; complete: boolean } {
   if (body.length > MAX_FEED_CHARS) {
     throw new SourceError(`feed too large at ${ref}: ${body.length} characters, limit ${MAX_FEED_CHARS}`);
   }
@@ -285,7 +296,7 @@ function readFeed(
     if (b.published_at === null) return -1;
     return a.published_at < b.published_at ? 1 : -1;
   });
-  return { releases, complete };
+  return { releases, sent: rawItems.length, complete };
 }
 
 function isFetched(r: FetchedRelease | null): r is FetchedRelease {

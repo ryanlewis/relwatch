@@ -36,6 +36,9 @@ function str(v: unknown): string | null {
   return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
+/** GitHub answers a larger `per_page` with this many, and no error. */
+const MAX_PER_PAGE = 100;
+
 /**
  * Read the PAT if one exists. Cached after the first read including the "no
  * token" answer, so a poll cycle isn't 38 stat() calls on a file that is
@@ -136,7 +139,11 @@ export class GitHubSource implements Source {
       .map((r) => toFetched(r, repo))
       .filter((r): r is FetchedRelease => r !== null);
 
-    return { releases, etag: res.headers.get("etag"), notModified: false };
+    const result: FetchResult = { releases, etag: res.headers.get("etag"), notModified: false };
+    if (body.length >= Math.min(perPage, MAX_PER_PAGE)) {
+      result.full = perPage < MAX_PER_PAGE ? "limit" : "source";
+    }
+    return result;
   }
 }
 

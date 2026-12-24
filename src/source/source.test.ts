@@ -363,6 +363,22 @@ describe("GitHubSource", () => {
     expect(await rejection(new GitHubSource().fetch("o/r", {}))).toBeInstanceOf(SourceError);
   });
 
+  test.each([
+    { sent: 2, limit: 3, full: undefined },
+    { sent: 3, limit: 3, full: "limit" },
+    // GitHub's own maximum: asking for more gets no more.
+    { sent: 100, limit: 100, full: "source" },
+    { sent: 100, limit: 150, full: "source" },
+    { sent: 99, limit: 150, full: undefined },
+  ] as const)("says whether $sent sent for $limit asked is all there is", async ({ sent, limit, full }) => {
+    // With a draft and an entry of no use among them, which GitHub counted.
+    const page = Array.from({ length: sent }, (_, id) => (id === 0 ? null : { ...GH_RELEASE, id, draft: id === 1 }));
+    stubFetch(() => ({ body: JSON.stringify(page) }));
+    const result = await new GitHubSource().fetch("o/r", { limit });
+    expect(result.releases.length).toBeLessThan(sent);
+    expect(result.full).toBe(full);
+  });
+
   test("sends no Authorization header when no token file exists", async () => {
     const calls = stubFetch(() => ({ body: "[]" }));
     await new GitHubSource().fetch("o/r", {});
@@ -818,6 +834,24 @@ describe("RssSource", () => {
     stubFetch(() => ({ body: ATOM }));
     const result = await new RssSource().fetch("https://example.com/feed", { limit: 1 });
     expect(result.releases).toHaveLength(1);
+  });
+
+  test.each([
+    { limit: 5, full: undefined },
+    // Nothing was cut off, so a longer page would hold no more.
+    { limit: 4, full: "source" },
+    { limit: 3, full: "source" },
+    { limit: 2, full: "limit" },
+  ] as const)("says whether a page of $limit holds all of a feed", async ({ limit, full }) => {
+    // Three of use, and one with nothing to identify it.
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const items = ["<guid>1</guid>", "<guid>2</guid>", "<guid>3</guid>", ""].map((i) => `<item>${i}</item>`);
+      stubFetch(() => ({ body: `<rss><channel>${items.join("")}</channel></rss>` }));
+      expect((await new RssSource().fetch("https://x.test/feed", { limit })).full).toBe(full);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   test("resolves relative links against where a redirect ended up", async () => {

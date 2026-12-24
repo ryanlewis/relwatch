@@ -154,7 +154,7 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, timeouts, network failures, and a reply cut off or garbled part-way |
 | `RW_RETRY_BASE_DELAY_MS` | `2000` | Doubles on each retry. A longer `Retry-After` from the server is waited out instead, up to 60s; one beyond that ends the sweep, and the releases left wait for the next |
 | `RW_GITHUB_TOKEN_FILE` | `~/.config/relwatch/github-token` | Optional; lifts 60/hr to 5000/hr |
-| `RW_GITHUB_PER_PAGE` | `10` | Releases fetched per app per poll |
+| `RW_GITHUB_PER_PAGE` | `10` | Releases fetched per app per poll, feeds included. GitHub gives at most 100. If an app publishes more than this between two polls, the rest are missed; the log warns when a full page came back and its oldest release is new. Raising it brings in those missed: from GitHub at the next poll, from a feed once it next changes, if it still lists them |
 | `RW_BACKFILL_DEPTH` | `5` | Releases seeded per app on first poll |
 | `RW_SOURCE_TIMEOUT` | `20s` | Per feed fetch |
 | `RW_USER_AGENT` | `relwatch/0.1 (+…)` | Sent to GitHub and feeds |
