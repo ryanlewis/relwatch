@@ -1,8 +1,8 @@
-// A seeded dashboard on a free port, for the tests that need a mount prefix.
+// A seeded dashboard on a free port, for tests that need other settings.
 //
-// config.ts reads RW_BASE_PATH once at import and the suite has already imported
-// it at the root, so a prefixed deployment can only be tested from a second
-// process. redirect.test.ts spawns this one and reads the URL it prints.
+// config.ts reads the environment once at import and the suite has already
+// imported it, so RW_BASE_PATH or RW_DASHBOARD_URL can only be tested from a
+// second process. dashboard.spawn.ts starts this one and reads the URL it prints.
 import { Store } from "../db.js";
 import { handle } from "./routes.js";
 

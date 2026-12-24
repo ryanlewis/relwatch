@@ -97,6 +97,22 @@ Roughly in the order I would worry about them:
 - **Reaching a mutation without clearing `requireAdmin`**, in a deployment
   where assumption 1 actually holds.
 
+- **Another website mutating as the admin.** The proxy adds the identity header
+  to every request the admin's browser sends, whichever page sent it. So anything
+  but a `GET` or `HEAD` is refused unless the browser's `Sec-Fetch-Site` says it
+  came from the dashboard itself. A browser that sends no such header, as over
+  plain http, has to send an `Origin` whose host is the request's `Host`, its
+  `X-Forwarded-Host`, or that of `RW_DASHBOARD_URL`. A way for a page on another
+  origin to get past that is a finding. It does not cover:
+
+  - a request with neither header. That is curl or a script, and what stops those
+    is `requireAdmin`; a browser too old to send either is not protected.
+  - DNS rebinding over plain http, where the attacker's name resolves to relwatch
+    and so `Origin` and `Host` agree. A proxy that only answers to its own
+    hostnames stops it.
+  - clickjacking. A click on the real dashboard inside another site's frame is the
+    dashboard's own request.
+
 - **Open redirect.** Mutations bounce the caller back via `Referer`, and only to
   a path that matches one of the dashboard's own pages; anything else goes to a
   fixed fallback. So does the return address handed to the login page. A way to

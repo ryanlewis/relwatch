@@ -1,6 +1,7 @@
 // Where a mutation sends the browser afterwards, and which paths are pages.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Store } from "../db.js";
+import { spawnDashboard, type Dashboard } from "./dashboard.spawn.js";
 import { handle } from "./routes.js";
 
 // Matches src/test-env.ts, which puts this address in RW_ADMIN_EMAILS.
@@ -178,29 +179,15 @@ describe("HEAD", () => {
 
 describe("mounted under a prefix", () => {
   const BASE = "/releases";
-  let child: Bun.Subprocess<"ignore", "pipe", "inherit">;
+  let dashboard: Dashboard;
   let send: Send;
 
   beforeAll(async () => {
-    // Only what is named here reaches the child: no inherited RW_*, no .env.
-    child = Bun.spawn(
-      [process.execPath, "--no-env-file", `${import.meta.dir}/redirect.fixture.ts`],
-      {
-        env: { RW_BASE_PATH: BASE, RW_ADMIN_EMAILS: ADMIN },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "inherit",
-      },
-    );
-    const { value } = await child.stdout.getReader().read();
-    const server = new TextDecoder().decode(value).trim();
-    send = (path, init) => fetch(new URL(path, server), init);
+    dashboard = await spawnDashboard({ RW_BASE_PATH: BASE, RW_ADMIN_EMAILS: ADMIN });
+    send = (path, init) => fetch(new URL(path, dashboard.url), init);
   });
 
-  afterAll(async () => {
-    child.kill();
-    await child.exited;
-  });
+  afterAll(() => dashboard.stop());
 
   const page = async (path: string): Promise<string> =>
     (await send(path, { headers: { "x-exedev-email": ADMIN } })).text();
