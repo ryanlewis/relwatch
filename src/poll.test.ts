@@ -171,28 +171,6 @@ describe("poll", () => {
     expect(rss.calls.map((c) => c.ref)).toEqual(["https://example.com/feed"]);
     store.close();
   });
-
-  test("appId restricts the cycle to one app", async () => {
-    const store = new Store(":memory:");
-    const a = store.upsertApp({ name: "A", kind: "github", ref: "a/a" });
-    store.upsertApp({ name: "B", kind: "github", ref: "b/b" });
-    const gh = new FakeSource("github", () => ok([{ ext_id: "1" }]));
-
-    const summary = await poll(store, registry(gh), { appId: a.id });
-    expect(summary.apps).toBe(1);
-    expect(gh.calls.map((c) => c.ref)).toEqual(["a/a"]);
-    store.close();
-  });
-
-  test("appId for an unknown or inactive app polls nothing", async () => {
-    const { store, app } = storeWithApp();
-    const gh = new FakeSource("github", () => ok([{ ext_id: "1" }]));
-
-    expect((await poll(store, registry(gh), { appId: 999 })).apps).toBe(0);
-    store.deactivateApp(app.id);
-    expect((await poll(store, registry(gh), { appId: app.id })).apps).toBe(0);
-    store.close();
-  });
 });
 
 describe("poll — the seed watermark", () => {

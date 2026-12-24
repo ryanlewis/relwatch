@@ -36,7 +36,6 @@ export interface FetchOptions {
   etag?: string | null;
   /** How many to ask for. Backfill wants more than a routine poll. */
   limit?: number;
-  signal?: AbortSignal;
 }
 
 export interface Source {
