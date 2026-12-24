@@ -1,8 +1,9 @@
 // Route table. Public read; every mutation gated by requireAdmin.
 //
-// Mutations are plain form POSTs rather than fetch() calls, so the dashboard
-// needs no client JavaScript and no build step. That includes app removal:
-// HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
+// Every mutation works as a plain form POST, so the dashboard needs no client
+// JavaScript and no build step; the script in html.ts only saves a page load.
+// That includes app removal: HTML forms can't issue DELETE, so it is
+// POST /api/apps/:id/delete.
 import { type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
 import { repoName } from "../ref.js";
 import { deriveAppName } from "../source/index.js";

@@ -18,6 +18,11 @@ RestartSec=5
 
 Environment=NODE_ENV=production
 Environment=RW_PORT=8000
+# Listens on every interface unless told otherwise. Set this when the proxy is on
+# the same host, so nothing can go round it and forge the identity header.
+#Environment=RW_HOST=127.0.0.1
+# Create the directory first, owned by the user above, who can't make one under
+# /var/lib.
 Environment=RW_DB=/var/lib/relwatch/relwatch.db
 Environment=RW_TZ=Europe/London
 
@@ -31,8 +36,8 @@ Environment=RW_ADMIN_EMAILS=you@example.com
 Environment=RW_HUBBUB_BASE=https://notify.example.com
 
 # Absolute URL of this dashboard, for the digest's links: an email has no origin
-# to resolve a relative path against. Omit it and the digest carries no links at
-# all, which is better than carrying broken ones. Behind a proxy that rewrites
+# to resolve a relative path against. Omit it and the digest carries no link to the
+# dashboard, which is better than carrying a broken one. Behind a proxy that rewrites
 # Host, it is also how relwatch recognises its own forms over plain http.
 Environment=RW_DASHBOARD_URL=https://relwatch.example.com
 
@@ -42,8 +47,8 @@ Environment=RW_DASHBOARD_URL=https://relwatch.example.com
 #Environment=RW_BASE_PATH=/releases
 
 # Quoted: systemd splits Environment= on whitespace, so an unquoted cron pattern
-# arrives as just "0" and croner rejects it at startup — which under
-# Restart=on-failure is a crash loop serving nothing.
+# arrives as just "0". relwatch logs that and runs the default schedule instead,
+# whatever you wrote here.
 Environment="RW_POLL_CRON=0 */6 * * *"
 Environment="RW_DIGEST_CRON=0 8 * * *"
 

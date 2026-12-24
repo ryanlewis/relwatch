@@ -9,10 +9,10 @@ node_modules/
 # reads it from wherever you point it. Nothing needs it committed.
 roster.json
 
-# Regenerated on every `bun test`; the .tmp shards in particular are churn.
+# Regenerated on every `bun run test`; the .tmp shards in particular are churn.
 coverage/
 
-# Both compile targets are deploy artifacts: ~96 MB of incompressible binary
+# Both compile targets are deploy artifacts: roughly 110 MB of binary, mostly Bun,
 # that never deltas, so a checked-in copy costs the full size every build.
 # Deploy is build-then-scp, with no commit in between.
 relwatch

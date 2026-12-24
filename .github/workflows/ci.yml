@@ -144,6 +144,6 @@ jobs:
 
       # The deploy artefact is a compiled single-file binary. Catching a
       # compile break in CI beats catching it mid-deploy; the output is
-      # discarded because the release build is made from a tagged checkout.
+      # discarded because `build:linux` makes the binary that is deployed.
       - name: Compile
         run: bun build --compile --outfile /tmp/relwatch-ci src/index.ts

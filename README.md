@@ -28,7 +28,7 @@ showed up:
 
 - **Unread tracks whether I'd seen an entry, not whether it was worth seeing**,
   and the ordering is by arrival. relwatch triages each release as it comes in,
-  so the dashboard sorts by importance and the digest leads with the major ones.
+  so the dashboard filters by importance and the digest leads with the major ones.
 - **Subscribing to a project dumped its last ten releases in as unread news**,
   however old they were, so the cheap way to keep the pile down was to watch
   fewer things. relwatch stamps a watermark on an app's first poll and treats
@@ -116,7 +116,7 @@ default admin — see [Authentication](#authentication).
 Seed a roster from a file instead:
 
 ```sh
-bun scripts/seed-roster.ts roster.json --backfill
+RW_DB=./relwatch.db bun scripts/seed-roster.ts roster.json --backfill
 ```
 
 where `roster.json` is an array of `{name, kind, ref, homepage}`.
@@ -150,13 +150,13 @@ list; `example/relwatch.service` is a working starting point.
 | `RW_ANTHROPIC_MODEL` | `claude-opus-5` | |
 | `RW_ANTHROPIC_API_KEY` | *(none)* | Only for an endpoint that needs a key, such as `https://api.anthropic.com/v1`. Put it in a `0600` `EnvironmentFile`, not the unit |
 | `RW_LLM_CONCURRENCY` | `4` | |
-| `RW_TIMEOUT` | `90s` | Per LLM call. Reasoning models are slow |
+| `RW_TIMEOUT` | `90s` | Per attempt at a release, a repair included. Reasoning models are slow |
 | `RW_RETRY_ATTEMPTS` | `3` | Attempts in total, not extra ones: `3` is one try and two retries. Retried on 408, 409, 429, 5xx, timeouts, network failures, and a reply cut off or garbled part-way |
 | `RW_RETRY_BASE_DELAY_MS` | `2000` | Doubles on each retry. A longer `Retry-After` from the server is waited out instead, up to 60s; one beyond that ends the sweep, and the releases left wait for the next |
-| `RW_GITHUB_TOKEN_FILE` | `~/.config/relwatch/github-token` | Optional; lifts 60/hr to 5000/hr |
+| `RW_GITHUB_TOKEN_FILE` | `~/.config/relwatch/github-token` | Optional; lifts 60/hr to 5000/hr. Read once, so restart after adding or changing it |
 | `RW_GITHUB_PER_PAGE` | `10` | Releases fetched per app per poll, feeds included. GitHub gives at most 100. If an app publishes more than this between two polls, the rest are missed; the log warns when a full page came back and its oldest release is new. Raising it brings in those missed: from GitHub at the next poll, from a feed once it next changes, if it still lists them |
-| `RW_BACKFILL_DEPTH` | `5` | Releases seeded per app on first poll |
-| `RW_SOURCE_TIMEOUT` | `20s` | Per feed fetch |
+| `RW_BACKFILL_DEPTH` | `5` | Releases fetched per app by `seed-roster.ts --backfill`. An app first polled without it gets `RW_GITHUB_PER_PAGE`, as history all the same |
+| `RW_SOURCE_TIMEOUT` | `20s` | Per request to GitHub or a feed |
 | `RW_USER_AGENT` | `relwatch/0.1 (+…)` | Sent to GitHub and feeds |
 | `RW_HUBBUB_BASE` | *(none)* | **Required for the digest** |
 | `RW_HUBBUB_KEY_FILE` | `~/.config/relwatch/hubbub-key` | `0600`, read at call time |
@@ -168,6 +168,12 @@ propagating `NaN`. A typo'd `RW_LLM_CONCURRENCY` would otherwise make every
 poll cycle throw, and a typo'd `RW_TIMEOUT` would abort every LLM call
 instantly — both one keystroke away in a unit file.
 
+Some settings are less forgiving. A port above 65535, or an `RW_TZ`
+that is blank or not a zone name, stops the service at startup. An unknown
+`RW_BACKEND` runs `openai-responses`. A blank `RW_DB=` runs on a temporary
+database that is gone at the next restart. `RW_DRY_RUN` is on only for `1`,
+`true` or `yes`.
+
 **Quote cron patterns in systemd.** `Environment=` splits on whitespace, so an
 unquoted `RW_POLL_CRON=0 */6 * * *` arrives as `0`. A malformed pattern falls
 back to the default and logs, rather than crash-looping.
@@ -177,7 +183,8 @@ back to the default and logs, rather than crash-looping.
 The two base URLs default to gateways on an [exe.dev](https://exe.dev) host
 network, which authenticate the calling machine rather than a key — which is
 why relwatch holds no LLM credentials on disk. Point them at any compatible
-endpoint. To use Anthropic's API directly, set `RW_BACKEND=anthropic`,
+endpoint; for `RW_OPENAI_BASE`, one that needs no key.
+To use Anthropic's API directly, set `RW_BACKEND=anthropic`,
 `RW_ANTHROPIC_BASE=https://api.anthropic.com/v1` and `RW_ANTHROPIC_API_KEY`.
 The `openai-responses` backend targets the **Responses** API and
 requires `stream: true` with `store: false`; `anthropic` targets Messages.
@@ -368,7 +375,8 @@ without needing a shell.
 **The store is opened read-only.** That is not tidiness: a binary newer than
 the running service would otherwise apply a migration on what the operator
 thought was a read, and a typo'd `RW_DB` would create an empty database and
-report inbox zero off it. A path that isn't there is an error.
+report inbox zero off it. A path that isn't there is an error. `RW_DB` comes from
+your shell, not from the unit, so give it the same value.
 
 Reads only. Dismissing is a mutation and goes through the HTTP surface, which
 is where the admin check lives — the markdown output prints the route and the
@@ -388,7 +396,8 @@ through [mise](https://mise.jdx.dev), because the binary embeds the runtime that
 built it. If the binary reports any other version, the script deletes it and
 fails. The check runs the binary, so build on Linux x86-64.
 
-The compiled binary is ~96 MB and never delta-compresses, so it is a deploy
+The compiled binary is roughly 110 MB, nearly all of it Bun, and never
+delta-compresses, so it is a deploy
 artefact rather than something to commit — `.gitignore` keeps both compile
 targets out for that reason.
 
@@ -425,7 +434,7 @@ bun test src/db.test.ts
 bun test --test-name-pattern "dismiss"
 ```
 
-363 tests, all offline: HTTP goes through a typed `fetch` stub, triage through
+Every test is offline: HTTP goes through a typed `fetch` stub, triage through
 a stub provider or an injected `generate`, delivery through a stubbed hub.
 `bun run check` and `bun run test` fail when any file has less than 90% of its
 lines or functions covered; a bare or filtered `bun test` does not check. A file

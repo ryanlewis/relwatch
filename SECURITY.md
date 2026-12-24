@@ -61,8 +61,8 @@ it any less your incident.
   rather than a code one.
 
 - **`GET /healthz` is unauthenticated and reports counts.** It exists for
-  uptime checks. It carries row counts and a last-fetch timestamp, never
-  release content.
+  uptime checks. It carries row counts and the times of the last fetch and the
+  last poll, never release content.
 
 - **`?format=json` exposes `triage_error`, which the page does not.** It is a
   provider error message stored verbatim, so a connection failure puts the
