@@ -103,7 +103,10 @@ export class GitHubSource implements Source {
 
       if (rateLimited) {
         const reset = res.headers.get("x-ratelimit-reset");
-        const resetsAt = reset ? new Date(Number(reset) * 1000).toISOString() : "unknown";
+        // Checked before formatting: toISOString throws on an unusable date,
+        // and a RangeError here would cost the poller the rateLimited flag.
+        const at = new Date(reset ? Number(reset) * 1000 : Number.NaN);
+        const resetsAt = Number.isNaN(at.getTime()) ? "unknown" : at.toISOString();
         throw new SourceError(
           `GitHub rate limit exhausted (resets ${resetsAt})`,
           res.status,

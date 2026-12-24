@@ -667,8 +667,9 @@ export class Store {
 
   /**
    * Stamp the poll watermark: a poll cycle just got an answer from at least
-   * one source. poll() writes it; the watchdog and /healthz read it as the
-   * liveness signal lastFetchedAt() cannot be.
+   * one source, and no kind of source was rate limited throughout. poll()
+   * writes it; the watchdog and /healthz read it as the liveness signal
+   * lastFetchedAt() cannot be.
    */
   markPolled(at = nowIso()): void {
     this.db.run(

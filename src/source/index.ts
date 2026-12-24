@@ -40,9 +40,10 @@ export interface Source {
 export class SourceError extends Error {
   readonly status: number | undefined;
   /**
-   * Distinguishes "this app is broken" from "the whole cycle is blocked".
-   * A rate limit will hit every remaining app identically, so the poller stops
-   * rather than spending 37 more requests learning the same thing.
+   * Distinguishes "this app is broken" from "this whole source is blocked".
+   * A rate limit will hit every remaining app of the same kind identically, so
+   * the poller skips those rather than spending 37 more requests learning the
+   * same thing.
    */
   readonly rateLimited: boolean;
 

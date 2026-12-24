@@ -150,8 +150,10 @@ mid-insert can't leave an ETag claiming we hold releases we never wrote.
 
 GitHub reports an exhausted anonymous quota as a plain `403`, indistinguishable
 from a private repo without reading `x-ratelimit-remaining`. `SourceError`
-carries `rateLimited` so the poller abandons the cycle rather than spending a
-request per remaining app to learn the same thing.
+carries `rateLimited` so the poller skips the remaining apps *of that kind*
+rather than spending a request on each to learn the same thing. The other kinds
+are still polled, `notPolled` names what was skipped, and a kind that was
+limited before it answered anything withholds the `last_poll` stamp.
 
 ### Triage (`src/triage/`)
 

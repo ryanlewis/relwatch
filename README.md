@@ -66,7 +66,9 @@ poll ────┤                                            every 6 h
 **Poll.** Each app is a `github` ref (`owner/repo`) or an `rss` feed URL.
 GitHub requests are conditional, so unchanged repos cost nothing against the
 60/hr anonymous rate limit. One app failing is logged and skipped; it never
-takes down the cycle.
+takes down the cycle. If GitHub does rate limit a cycle, the remaining GitHub
+apps wait for the next one, feeds are still polled, and the log says how many
+apps were not.
 
 **Triage.** One LLM call per release, at ingest, against a fixed schema:
 
@@ -119,7 +121,8 @@ bun scripts/seed-roster.ts roster.json --backfill
 
 where `roster.json` is an array of `{name, kind, ref, homepage}`.
 `scripts/import-roster.ts` will generate one from a Miniflux category, if that
-is what you are migrating away from.
+is what you are migrating away from. Re-running the seed is safe: on an app
+already being watched, a release published since its first poll is still news.
 
 ## Configuration
 
@@ -203,8 +206,9 @@ the dashboard is mounted.
 
 `last_fetch` is activity: the most recent ingest, which stands still through
 any stretch in which nothing ships. `last_poll` is liveness: it advances every
-time a poll cycle gets an answer from at least one source, releases or not. A
-monitor asking "is relwatch alive" should read `last_poll` — reading
+time a poll cycle gets an answer from at least one source, releases or not —
+unless GitHub rate limited the cycle before answering for any app, which a
+healthy feed must not hide. A monitor asking "is relwatch alive" should read `last_poll` — reading
 `last_fetch` for that pages on every quiet day. It is `null` until the first
 completed cycle after install or upgrade. The built-in watchdog (an ntfy alert
 after 24 h, checked at digest time) reads `last_poll` for the same reason.

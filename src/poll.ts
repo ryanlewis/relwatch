@@ -22,8 +22,14 @@ export interface PollSummary {
   failed: { app: string; error: string }[];
   /** Newly inserted, non-backfilled releases — the triage worklist. */
   newReleases: Release[];
-  /** True when the cycle stopped early because the source rate-limited us. */
+  /** True when a source rate-limited us and its remaining apps were skipped. */
   rateLimited: boolean;
+  /**
+   * Apps the cycle never asked about, and why. Apart from `failed` because
+   * nothing is wrong with them, and stated at all because an app that quietly
+   * went unpolled looks exactly like one with nothing new.
+   */
+  notPolled: { app: string; reason: string }[];
 }
 
 /**
@@ -40,10 +46,12 @@ function isPreSeed(app: App, publishedAt: string | null): boolean {
 
 export interface PollOptions {
   /**
-   * Backfill mode: take the last BACKFILL_DEPTH per app, mark them
-   * `backfilled = 1`, and never triage or email them. This is how the dashboard
-   * opens with context rather than with a queue — history was never news, so it
-   * is browsable without ever having been unread.
+   * Backfill mode: take the last BACKFILL_DEPTH per app, whatever the ETag
+   * says. An unseeded app's are all marked `backfilled = 1`, never triaged or
+   * emailed. This is how the dashboard opens with context rather than with a
+   * queue — history was never news, so it is browsable without ever having been
+   * unread. On a seeded app the watermark decides, as in any other poll:
+   * marking the lot would bury whatever shipped since the last cycle.
    */
   backfill?: boolean;
   /** Restrict to one app — used when the roster gains an app mid-cycle. */
@@ -75,17 +83,27 @@ export async function poll(
     failed: [],
     newReleases: [],
     rateLimited: false,
+    notPolled: [],
   };
 
   const limit = opts.backfill ? BACKFILL_DEPTH : GITHUB_PER_PAGE;
   if (opts.backfill && BACKFILL_DEPTH === 0) return summary;
 
-  // Apps whose source gave any answer at all — a 304 counts, a failure
+  // Kinds whose source gave any answer at all — a 304 counts, a failure
   // doesn't. Feeds the liveness stamp below; the summary's counters can't
   // reconstruct it because a 200 with zero releases moves none of them.
-  let consulted = 0;
+  const answered = new Set<App["kind"]>();
+  const limited = new Set<App["kind"]>();
 
   for (const app of apps) {
+    if (limited.has(app.kind)) {
+      summary.notPolled.push({
+        app: `${app.kind}:${app.ref}`,
+        reason: `${app.kind} rate limited`,
+      });
+      continue;
+    }
+
     try {
       const source = sources[app.kind];
       if (!source) throw new Error(`no source for kind ${app.kind}`);
@@ -104,7 +122,7 @@ export async function poll(
 
       if (result.notModified) {
         summary.notModified++;
-        consulted++;
+        answered.add(app.kind);
         continue;
       }
 
@@ -117,8 +135,7 @@ export async function poll(
       const seeding = app.seeded_at === null;
 
       for (const fetched of result.releases) {
-        const asHistory =
-          opts.backfill === true || seeding || isPreSeed(app, fetched.published_at);
+        const asHistory = seeding || isPreSeed(app, fetched.published_at);
         const row = store.insertRelease(toNewRelease(app, fetched, asHistory));
         if (row) {
           summary.inserted++;
@@ -131,22 +148,25 @@ export async function poll(
 
       // Only store the ETag once the rows are safely in. Storing it first means
       // a crash mid-insert leaves us with an ETag claiming we have releases we
-      // never wrote, and the next poll 304s straight past them.
-      store.setEtag(app.id, result.etag);
+      // never wrote, and the next poll 304s straight past them. A backfill of a
+      // seeded app makes that same claim about anything new beyond its depth,
+      // so it leaves the ETag for the next routine poll to settle.
+      if (!opts.backfill || seeding) store.setEtag(app.id, result.etag);
       store.markSeeded(app.id);
-      consulted++;
+      answered.add(app.kind);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       summary.failed.push({ app: `${app.kind}:${app.ref}`, error: message });
       console.error(`[poll] ${app.kind}:${app.ref} failed: ${message}`);
 
-      // A rate limit is not a per-app problem — every remaining app would get
-      // the same 403. Stop the cycle rather than burning 37 more requests, and
-      // let the next scheduled run pick up where this one left off.
+      // A rate limit is not a per-app problem — every remaining app of this
+      // kind would get the same 403. Skip them rather than burning 37 more
+      // requests, and leave them to the next scheduled run. Only this kind,
+      // though: GitHub's quota says nothing about a feed on another host.
       if (err instanceof SourceError && err.rateLimited) {
         summary.rateLimited = true;
-        console.error(`[poll] rate limited — abandoning the rest of this cycle`);
-        break;
+        limited.add(app.kind);
+        console.error(`[poll] ${app.kind} rate limited — skipping its remaining apps this cycle`);
       }
     }
   }
@@ -155,15 +175,20 @@ export async function poll(
   // all-fail cycle — network down, rate limited at the first app — must read
   // as stale so the watchdog still fires on a poller that runs but reaches
   // nothing; a cycle of pure 304s is exactly the quiet stretch the stamp
-  // exists to vouch for.
-  if (consulted > 0) store.markPolled();
+  // exists to vouch for. A kind rate limited before it answered anything
+  // withholds the stamp too: otherwise one healthy feed would vouch, for as
+  // long as the block lasts, for a GitHub roster that nothing is reaching.
+  const blocked = [...limited].some((kind) => !answered.has(kind));
+  if (answered.size > 0 && !blocked) store.markPolled();
 
   console.log(
     `[poll] ${summary.apps} apps: ${summary.newReleases.length} new, ` +
       `${summary.backfilled} history, ${summary.skipped} seen, ` +
       `${summary.notModified} unchanged, ${summary.failed.length} failed` +
-      (opts.backfill ? " (backfill)" : "") +
-      (summary.rateLimited ? " [rate limited]" : ""),
+      (summary.rateLimited
+        ? `, ${summary.notPolled.length} not polled (${[...limited].join(", ")} rate limited)`
+        : "") +
+      (opts.backfill ? " (backfill)" : ""),
   );
   return summary;
 }

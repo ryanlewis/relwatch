@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Store } from "./db.js";
 import { defaultSources, poll, type SourceRegistry } from "./poll.js";
 import { SourceError, type FetchOptions, type FetchResult, type Source } from "./source/index.js";
@@ -195,18 +195,27 @@ describe("poll", () => {
 });
 
 describe("poll — the seed watermark", () => {
+  // Restored here rather than at the end of the test that moves it: a failed
+  // expectation would otherwise leave every later test on a stopped clock.
+  afterEach(() => {
+    setSystemTime();
+  });
+
   test("stamps seeded_at on the first successful poll and never moves it", async () => {
     const { store, app } = storeWithApp("o/r", { seeded: false });
     const gh = new FakeSource("github", () => ok([{ ext_id: "1" }]));
 
     expect(store.getApp(app.id)!.seeded_at).toBeNull();
+    setSystemTime(new Date("2026-07-26T06:00:00.000Z"));
     await poll(store, registry(gh));
-    const first = store.getApp(app.id)!.seeded_at;
-    expect(first).not.toBeNull();
+    expect(store.getApp(app.id)!.seeded_at).toBe("2026-07-26T06:00:00.000Z");
 
+    // The clock has to move between the two: back to back they share a
+    // millisecond, and a watermark that moved would look like one that hadn't.
+    setSystemTime(new Date("2026-07-26T12:00:00.000Z"));
     await poll(store, registry(gh));
-    // Moving the line later would re-classify history as news.
-    expect(store.getApp(app.id)!.seeded_at).toBe(first);
+    // Moving the line later would bury whatever shipped in between.
+    expect(store.getApp(app.id)!.seeded_at).toBe("2026-07-26T06:00:00.000Z");
     store.close();
   });
 
@@ -313,13 +322,18 @@ describe("poll — the seed watermark", () => {
       notModified: false,
     }));
     const summary = await poll(store, registry(undated));
-    expect(summary.newReleases).toHaveLength(1);
+    expect(summary.newReleases.map((r) => r.ext_id)).toEqual(["2"]);
+    expect(summary.backfilled).toBe(0);
+    // All the way through, not just on the worklist: with no date to compare
+    // against the watermark, showing it is the error that can be noticed.
+    expect(store.listReleases().map((r) => r.ext_id)).toContain("2");
+    expect(store.digestSet().map((r) => r.ext_id)).toContain("2");
     store.close();
   });
 });
 
 describe("poll — rate limiting", () => {
-  test("abandons the cycle instead of burning a request per remaining app", async () => {
+  test("skips the kind's remaining apps instead of burning a request on each", async () => {
     const store = new Store(":memory:");
     for (const ref of ["a/a", "b/b", "c/c"]) {
       store.upsertApp({ name: ref, kind: "github", ref });
@@ -334,6 +348,49 @@ describe("poll — rate limiting", () => {
     // One failure, not three: every remaining app would get the same 403.
     expect(summary.failed).toHaveLength(1);
     expect(gh.calls).toHaveLength(1);
+    // Named, not merely absent: an app nobody asked about is not a quiet one.
+    expect(summary.notPolled).toEqual([
+      { app: "github:b/b", reason: "github rate limited" },
+      { app: "github:c/c", reason: "github rate limited" },
+    ]);
+    store.close();
+  });
+
+  test("one kind's rate limit leaves the others polled", async () => {
+    const store = new Store(":memory:");
+    // The roster is walked by name, so the feed sits behind the limit.
+    store.upsertApp({ name: "a", kind: "github", ref: "a/a" });
+    store.upsertApp({ name: "b", kind: "github", ref: "b/b" });
+    const feed = store.upsertApp({ name: "c", kind: "rss", ref: "https://example.com/feed" });
+    store.markSeeded(feed.id, "2020-01-01T00:00:00.000Z");
+    const gh = new FakeSource("github", () => {
+      throw new SourceError("GitHub rate limit exhausted", 403, true);
+    });
+    const rss = new FakeSource("rss", () => ok([{ ext_id: "f" }]));
+
+    const summary = await poll(store, registry(gh, rss));
+
+    expect(summary.newReleases.map((r) => r.ext_id)).toEqual(["f"]);
+    expect(gh.calls).toHaveLength(1);
+    expect(summary.rateLimited).toBe(true);
+    expect(summary.notPolled.map((n) => n.app)).toEqual(["github:b/b"]);
+    store.close();
+  });
+
+  test("the cycle's log line counts the apps it skipped and says why", async () => {
+    const store = new Store(":memory:");
+    for (const ref of ["a/a", "b/b", "c/c"]) store.upsertApp({ name: ref, kind: "github", ref });
+    const gh = new FakeSource("github", () => {
+      throw new SourceError("GitHub rate limit exhausted", 403, true);
+    });
+
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await poll(store, registry(gh));
+      expect(String(log.mock.calls.at(-1)?.[0])).toContain("2 not polled (github rate limited)");
+    } finally {
+      log.mockRestore();
+    }
     store.close();
   });
 
@@ -395,6 +452,34 @@ describe("poll — the liveness stamp", () => {
 
     await poll(store, registry(gh));
     expect(store.lastPolledAt()).toBeNull();
+    store.close();
+  });
+
+  test("a kind rate limited before it answered withholds the stamp, whatever the others say", async () => {
+    const store = new Store(":memory:");
+    store.upsertApp({ name: "a", kind: "github", ref: "a/a" });
+    store.upsertApp({ name: "b", kind: "rss", ref: "https://example.com/feed" });
+    const gh = new FakeSource("github", () => {
+      throw new SourceError("GitHub rate limit exhausted", 403, true);
+    });
+
+    // One feed answering must not vouch for a GitHub roster nothing reached,
+    // or the watchdog stays quiet for as long as the block lasts.
+    await poll(store, registry(gh, new FakeSource("rss", () => NOT_MODIFIED)));
+    expect(store.lastPolledAt()).toBeNull();
+    store.close();
+  });
+
+  test("a rate limit partway through a kind still stamps", async () => {
+    const store = new Store(":memory:");
+    for (const ref of ["a/a", "b/b"]) store.upsertApp({ name: ref, kind: "github", ref });
+    const gh = new FakeSource("github", (ref) => {
+      if (ref === "b/b") throw new SourceError("GitHub rate limit exhausted", 403, true);
+      return NOT_MODIFIED;
+    });
+
+    await poll(store, registry(gh));
+    expect(store.lastPolledAt()).not.toBeNull();
     store.close();
   });
 
@@ -467,6 +552,42 @@ describe("poll — backfill", () => {
     expect(second.inserted).toBe(0);
     expect(second.skipped).toBe(1);
     expect(store.digestSet()).toEqual([]);
+    store.close();
+  });
+
+  test("re-running a backfill on a seeded app leaves news as news", async () => {
+    const { store } = storeWithApp();
+    const gh = new FakeSource("github", () =>
+      ok([
+        { ext_id: "fresh", published_at: "2026-07-26T10:00:00.000Z" },
+        { ext_id: "old", published_at: "2019-01-01T00:00:00.000Z" },
+      ]),
+    );
+
+    const summary = await poll(store, registry(gh), { backfill: true });
+
+    // The watermark decides, as in any other poll. Marking the lot as history
+    // buried whatever had shipped since the last cycle.
+    expect(summary.newReleases.map((r) => r.ext_id)).toEqual(["fresh"]);
+    expect(summary.backfilled).toBe(1);
+    expect(store.digestSet().map((r) => r.ext_id)).toEqual(["fresh"]);
+    store.close();
+  });
+
+  test("a backfill of a seeded app does not claim releases beyond its depth", async () => {
+    const { store, app } = storeWithApp();
+    store.setEtag(app.id, 'W/"before"');
+    // Seven new releases against a depth of five, on a feed whose ETag does
+    // not vary with how many we keep.
+    const seven = Array.from({ length: 7 }, (_, i) => ({ ext_id: String(i) }));
+    const gh = new FakeSource("github", (_ref, opts) =>
+      opts.etag === 'W/"after"' ? NOT_MODIFIED : ok(seven.slice(0, opts.limit), 'W/"after"'),
+    );
+
+    await poll(store, registry(gh), { backfill: true });
+    await poll(store, registry(gh));
+
+    expect(store.digestSet()).toHaveLength(7);
     store.close();
   });
 });
