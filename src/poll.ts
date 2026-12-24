@@ -135,19 +135,23 @@ export async function poll(
       // going back to April for the digest), and an app added through the
       // dashboard later, whose first poll must not email its back catalogue.
       const seeding = app.seeded_at === null;
+      // Read before the loop, which would otherwise answer it after one row.
+      const hasHistory = store.listAppHistory(app.id, 1).length > 0;
 
       for (const fetched of result.releases) {
-        // A routine poll calls an undated release news: its page is short and
-        // mostly known, so an unseen entry is probably new. A backfill can
-        // reach far deeper, and with no date nothing tells its old entries
-        // from a new one — news here would queue the back catalogue. Counted
+        // With no date, nothing tells an old entry from a new one. A routine
+        // poll calls it news: its page is short and mostly known, so an unseen
+        // entry is probably new. That does not hold for a backfill, which can
+        // reach far deeper, nor while nothing is stored, when all of it is
+        // unseen: news would queue the back catalogue in either case. Counted
         // in the log, because a new one can be among them.
-        const undatedRerun = opts.backfill === true && !seeding && fetched.published_at === null;
-        const asHistory = seeding || undatedRerun || isPreSeed(app, fetched.published_at);
+        const undatedHistory =
+          !seeding && fetched.published_at === null && (opts.backfill === true || !hasHistory);
+        const asHistory = seeding || undatedHistory || isPreSeed(app, fetched.published_at);
         const row = store.insertRelease(toNewRelease(app, fetched, asHistory));
         if (row) {
           summary.inserted++;
-          if (undatedRerun) undatedAsHistory++;
+          if (undatedHistory) undatedAsHistory++;
           if (row.backfilled) summary.backfilled++;
           else summary.newReleases.push(row);
         } else {

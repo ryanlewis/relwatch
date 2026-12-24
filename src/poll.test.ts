@@ -309,6 +309,39 @@ describe("poll — the seed watermark", () => {
     store.close();
   });
 
+  test("a watched app's first undated releases are history while it has none stored", async () => {
+    // Seeded by a poll that returned nothing: an app with no releases yet, or a
+    // feed whose items could not be read until an upgrade. With nothing stored
+    // and no dates, a back catalogue looks the same as news.
+    const { store } = storeWithApp();
+    await poll(store, registry(new FakeSource("github", () => ok([]))));
+
+    const releases = ["2", "1"].map((ext_id) => ({ ...ok([{ ext_id }]).releases[0]!, published_at: null }));
+    const undated = new FakeSource("github", () => ({ releases, etag: null, notModified: false }));
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const summary = await poll(store, registry(undated));
+      expect(summary.newReleases).toEqual([]);
+      expect(summary.backfilled).toBe(2);
+      expect(String(log.mock.calls.at(-1)?.[0])).toContain("2 undated filed as history");
+    } finally {
+      log.mockRestore();
+    }
+    store.close();
+  });
+
+  test("a watched app's first ever dated release is news", async () => {
+    // Watched from before it had released anything. The poll that first stores
+    // a row must not be taken for the seeding one.
+    const { store } = storeWithApp();
+    await poll(store, registry(new FakeSource("github", () => ok([]))));
+
+    const summary = await poll(store, registry(new FakeSource("github", () => ok([{ ext_id: "1" }]))));
+    expect(summary.newReleases.map((r) => r.ext_id)).toEqual(["1"]);
+    expect(store.digestSet().map((r) => r.ext_id)).toEqual(["1"]);
+    store.close();
+  });
+
   test("an undated release after seeding is treated as news, not silently buried", async () => {
     const { store } = storeWithApp();
     const gh = new FakeSource("github", () => ok([{ ext_id: "1" }]));
@@ -610,6 +643,7 @@ describe("poll — backfill", () => {
       }));
 
     // The routine poll has no date to go on and errs towards showing it.
+    await poll(store, registry(new FakeSource("github", () => ok([{ ext_id: "dated" }]))));
     await poll(store, registry(page("seen")));
 
     const log = spyOn(console, "log").mockImplementation(() => {});
@@ -624,7 +658,7 @@ describe("poll — backfill", () => {
     }
 
     // What the routine poll called news is still news.
-    expect(store.digestSet().map((r) => r.ext_id)).toEqual(["seen"]);
+    expect(store.digestSet().map((r) => r.ext_id).toSorted()).toEqual(["dated", "seen"]);
     store.close();
   });
 
