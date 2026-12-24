@@ -434,7 +434,7 @@ describe("poll — rate limiting", () => {
     store.close();
   });
 
-  test("the cycle's log line counts the apps it skipped and says why", async () => {
+  test("the log names the kind that was limited, and counts the apps it skipped", async () => {
     const store = new Store(":memory:");
     for (const ref of ["a/a", "b/b", "c/c"]) store.upsertApp({ name: ref, kind: "github", ref });
     const gh = new FakeSource("github", () => {
@@ -442,11 +442,19 @@ describe("poll — rate limiting", () => {
     });
 
     const log = spyOn(console, "log").mockImplementation(() => {});
+    const error = spyOn(console, "error").mockImplementation(() => {});
     try {
       await poll(store, registry(gh));
+      // One app's failure reads like any other: the second line is what says
+      // the rest of its kind went unasked.
+      expect(error.mock.calls.map(([line]) => String(line))).toEqual([
+        "[poll] github:a/a failed: GitHub rate limit exhausted",
+        expect.stringContaining("[poll] github rate limited"),
+      ]);
       expect(String(log.mock.calls.at(-1)?.[0])).toContain("2 not polled (github rate limited)");
     } finally {
       log.mockRestore();
+      error.mockRestore();
     }
     store.close();
   });
