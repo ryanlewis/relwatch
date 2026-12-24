@@ -110,6 +110,54 @@ describe("apps", () => {
     s.close();
   });
 
+  test("the same repo written another way is the app already there", () => {
+    const s = freshStore();
+    const a = s.upsertApp({ name: "uv", kind: "github", ref: "astral-sh/uv" });
+    for (const ref of ["Astral-sh/UV", "https://github.com/astral-sh/uv/", " astral-sh/uv "]) {
+      expect(s.upsertApp({ name: ref, kind: "github", ref })).toMatchObject({
+        id: a.id,
+        name: ref,
+        ref: "astral-sh/uv",
+      });
+    }
+    expect(s.listApps()).toHaveLength(1);
+    s.close();
+  });
+
+  test("refs that only look alike stay apart", () => {
+    const s = freshStore();
+    const refs = ["https://gitlab.com/a/b", "https://gitlab.com/c/d", "nonsense", "Nonsense"];
+    for (const ref of refs) s.upsertApp({ name: ref, kind: "github", ref });
+    for (const ref of ["https://x.test/A", "https://x.test/a"]) {
+      s.upsertApp({ name: ref, kind: "rss", ref });
+    }
+    expect(s.listApps()).toHaveLength(6);
+    s.close();
+  });
+
+  test("of rows already stored for one repo, takes the exact ref, then an active one", () => {
+    const s = freshStore();
+    // Written directly: upsertApp no longer makes duplicates, but older ones exist.
+    const add = (ref: string, active: number): void => {
+      s.db.run(
+        "INSERT INTO apps (name, kind, ref, active, added_at) VALUES (?, 'github', ?, ?, '')",
+        [ref, ref, active],
+      );
+    };
+    add("n/n/", 0);
+    add("https://github.com/n/n", 1);
+    add("github.com/n/n", 1);
+
+    expect(s.findApp("github", "n/n/")?.id).toBe(1);
+    expect(s.findApp("github", "N/n")?.id).toBe(2);
+    expect(s.findApp("github", "n/other")).toBeNull();
+    expect(s.findApp("rss", "n/n/")).toBeNull();
+
+    s.upsertApp({ name: "back", kind: "github", ref: "n/n/" });
+    expect(s.listApps().map((a) => a.ref)).toEqual(["n/n/", "github.com/n/n", "https://github.com/n/n"]);
+    s.close();
+  });
+
   test("removing an app cascades its releases away", () => {
     const s = freshStore();
     const app = seedApp(s);

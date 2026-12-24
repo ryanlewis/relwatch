@@ -7,6 +7,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { repoName } from "./source/index.js";
 
 export type AppKind = "github" | "rss";
 export type Verdict = "major" | "interesting" | "maintenance";
@@ -420,8 +421,13 @@ export class Store {
    *
    * Re-adding a previously removed app sets `active = 1` again and keeps its
    * release history — removal is a soft delete (see `deactivateApp`).
+   *
+   * An app already there keeps the ref it was stored with. The UNIQUE key only
+   * sees identical text, so `findApp` decides what counts as already there; that
+   * is here rather than in the add form because the seed script needs it too.
    */
   upsertApp(app: NewApp): App {
+    const ref = this.findApp(app.kind, app.ref)?.ref ?? app.ref;
     const row = this.db
       .query<AppRow, [string, AppKind, string, string | null, string]>(
         `INSERT INTO apps (name, kind, ref, homepage, active, added_at)
@@ -432,9 +438,30 @@ export class Store {
            active   = 1
          RETURNING *`,
       )
-      .get(app.name, app.kind, app.ref, app.homepage ?? null, nowIso());
+      .get(app.name, app.kind, ref, app.homepage ?? null, nowIso());
     if (!row) throw new Error(`upsertApp returned no row for ${app.kind}:${app.ref}`);
     return decodeApp(row);
+  }
+
+  /**
+   * The app a ref names, on the roster or removed from it.
+   *
+   * GitHub ignores case, and a repo can be written as `owner/repo` or any of its
+   * URLs, so those all find one app. A feed URL has to match exactly.
+   *
+   * Older versions stored each spelling as an app of its own. Where several match,
+   * the exact ref wins, so the roster's Restore button revives the row it is on;
+   * then one that is being polled; then the oldest.
+   */
+  findApp(kind: AppKind, ref: string): App | null {
+    const repo = kind === "github" ? repoName(ref)?.toLowerCase() : undefined;
+    const row = this.db
+      .query<AppRow, [AppKind, string]>(
+        "SELECT * FROM apps WHERE kind = ? ORDER BY ref = ? DESC, active DESC, id",
+      )
+      .all(kind, ref)
+      .find((r) => r.ref === ref || (repo && repoName(r.ref)?.toLowerCase() === repo));
+    return row ? decodeApp(row) : null;
   }
 
   getApp(id: number): App | null {

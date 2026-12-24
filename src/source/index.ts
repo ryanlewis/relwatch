@@ -157,6 +157,17 @@ export function repoParts(ref: string): string[] {
 }
 
 /**
+ * `owner/repo` for a ref that could name a GitHub repository, or null.
+ *
+ * Stricter than `repoParts`, which only splits: that finds two parts in
+ * `https://gitlab.com/a/b` too, and the same two in every other gitlab.com URL.
+ */
+export function repoName(ref: string): string | null {
+  const name = repoParts(ref).join("/");
+  return /^[\w-]+\/(?!\.\.?$)[\w.-]+$/.test(name) ? name : null;
+}
+
+/**
  * A display name for an app, derived from its ref.
  *
  * Three rules, in order:
