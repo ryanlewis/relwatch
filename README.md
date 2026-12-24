@@ -424,6 +424,22 @@ bun test --test-name-pattern "dismiss"
 a stub provider or an injected `generate`, delivery through a stubbed hub.
 Coverage thresholds are enforced in `bunfig.toml`, so erosion fails the run.
 
+`bunfig.toml` also refuses any package version published less than seven days
+ago. To take an urgent fix sooner, exempt the exact version you have checked,
+and any dependency of its own that bun then names as too new. Always give the
+version: a bare name exempts every release, and bun takes the newest.
+
+```sh
+# a package listed in package.json
+bun add --minimum-release-age-excludes=<pkg>@<version>,<dependency>@<version> '<pkg>@^<version>'
+
+# a package that only other packages depend on
+bun update --minimum-release-age-excludes=<pkg>@<version> <pkg>
+```
+
+`bun add` does not fix the second kind: it installs a new copy and leaves the
+vulnerable one in place for the package that uses it.
+
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/) and
 CI enforces the subject line. [CLAUDE.md](CLAUDE.md) has the architecture notes,
 the invariants worth knowing before changing behaviour, and the commit
