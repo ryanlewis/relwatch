@@ -20,7 +20,7 @@ interface RosterEntry {
   homepage?: string | null;
 }
 
-function parseRoster(raw: string): RosterEntry[] {
+export function parseRoster(raw: string): RosterEntry[] {
   const body: unknown = JSON.parse(raw);
   if (!Array.isArray(body)) throw new Error("roster file must contain a JSON array");
 
