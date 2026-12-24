@@ -8,8 +8,10 @@
 //
 // Markdown has no escaping story the way HTML does, and everything here still
 // originates upstream, so `inline` below does the job the `html` tag does
-// there: it is applied to every interpolated value, without exception.
+// there: it is applied to every interpolated value. URLs are the one exception,
+// and go through `markdownUrl`.
 import { inInbox, type App, type ReleaseWithApp } from "../db.js";
+import { oneLine } from "../text.js";
 import { url } from "./auth.js";
 import {
   byDay,
@@ -138,8 +140,15 @@ export function rosterJson(view: RosterView): Record<string, unknown> {
 
 // The characters that change inline rendering. Escaped everywhere rather than
 // per-context, so no caller has to remember which context it is in — `\|` is
-// harmless outside a table, and all of these are escapable in CommonMark.
-const INLINE_SPECIALS = /[\\`*_[\]|]/g;
+// harmless outside a table, and all of these are escapable in CommonMark. An
+// `&` counts only where it would be read as an entity, so "AT&T" stays itself.
+const INLINE_SPECIALS = /[\\`*_[\]|<~]|&(?=#?\w+;)/g;
+
+// Bidi controls, zero-width characters and tag characters: they show nothing,
+// but reorder what a person sees or carry text only a model reads. The joiners
+// U+200C and U+200D stay, because emoji and some scripts are spelled with them.
+const INVISIBLE =
+  /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu;
 
 /**
  * Flatten and escape one upstream value for use *within* a line.
@@ -148,27 +157,65 @@ const INLINE_SPECIALS = /[\\`*_[\]|]/g;
  * one plus a `## ` opens a section a reader — human or model — cannot tell from
  * one we wrote. So whitespace collapses first, then the characters that change
  * inline rendering are escaped.
+ *
+ * Control characters go the same way as whitespace. The CLI prints this to a
+ * terminal, which obeys an ESC or a C1 byte wherever it finds one. A space
+ * rather than nothing, because several of them are line breaks to some readers.
  */
 export function inline(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
-  return String(value)
-    .replaceAll(/\s+/g, " ")
-    .trim()
-    .replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
+  return oneLine(String(value).replaceAll(INVISIBLE, "").replaceAll(/\p{Cc}/gu, " ")).replaceAll(
+    INLINE_SPECIALS,
+    (c) => `\\${c}`,
+  );
 }
 
 /**
  * As `inline`, for a value that begins a line or a list item and could
  * therefore open a block of its own.
  *
- * Kept separate because the escape is wrong anywhere else: nearly every tag
- * starts with a digit, and `### uv — \0.12.1` is both ugly and broken — a
- * backslash only escapes ASCII punctuation, so `\0` renders literally and the
- * version number arrives corrupted. Only the summary and the highlights need
- * it; headings and table cells already have something in front of them.
+ * Kept separate because the escape is wrong anywhere else: headings and table
+ * cells already have something in front of them. A list number is escaped at its
+ * delimiter, and only where a space or the end follows — a backslash only
+ * escapes ASCII punctuation, so `\1.5.0` would arrive as a corrupted version.
  */
 export function lineStart(value: string | number | null | undefined): string {
-  return inline(value).replace(/^([#>+-]|\d+[.)])/, "\\$1");
+  return inline(value)
+    .replace(/^[#>+-]/, "\\$&")
+    .replace(/^(\d{1,9})([.)])(?= |$)/, "$1\\$2");
+}
+
+const percent = (s: string): string =>
+  s.replaceAll(/./gs, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * A `safeUrl` result, for use as a bare link at the end of a line.
+ *
+ * Percent-encoded where `inline` would use a backslash, because a backslash is
+ * part of a URL to whoever copies it. Only what would do harm is touched, so an
+ * ordinary URL, `_` and `()` included, comes out byte-identical.
+ */
+export function markdownUrl(link: string): string {
+  // Raw HTML, code and emphasis; `](` makes a link, and the `;` completes an
+  // entity. A `~` strikes through only as one of a pair, so `/~user/` stays.
+  const encoded = link
+    .replaceAll(/[<>`*]|\](?=\()|(?<=&#?\w+);/g, percent)
+    .replaceAll("~", link.indexOf("~") === link.lastIndexOf("~") ? "~" : "%7E");
+  // An underscore opens emphasis only after punctuation, and only if a later one
+  // can close it. The `_` of `/_next/release_notes` does not. The last closer is
+  // found once, because looking for one per underscore is quadratic.
+  const closed = /^.*_(?![\p{L}\p{N}_])/u.exec(encoded)?.[0].length ?? 0;
+  return (
+    encoded
+      .replaceAll(/(?<![\p{L}\p{N}_])_+/gu, (run, at: number) =>
+        at + run.length < closed ? percent(run) : run,
+      )
+      // Linkifiers leave trailing punctuation out of the link, and a `)` with no
+      // partner. A trailing `?` stays: encoded, it would be part of the path. So
+      // does anything ending a bare host, where `:` encoded is not a port.
+      .replace(/(?<!^https?:\/\/[^/?#]*)[!.,:;_~'"]$/i, percent)
+      .replace(/\)$/, (c) => (link.split(")").length > link.split("(").length ? percent(c) : c))
+  );
 }
 
 /** Blank-line-separated blocks. Empty ones drop out, so no stray double rules. */
@@ -200,8 +247,12 @@ function releaseMarkdown(
   const badge = badges(r);
 
   const link = safeUrl(r.url);
-  const meta = [`id ${r.id}`, timeAgo(r.published_at ?? r.fetched_at, now), link]
-    .filter((p) => p !== null && p !== "")
+  const meta = [
+    `id ${r.id}`,
+    timeAgo(r.published_at ?? r.fetched_at, now),
+    link === null ? "" : markdownUrl(link),
+  ]
+    .filter((p) => p !== "")
     .join(" · ");
 
   return blocks(
@@ -264,7 +315,7 @@ export function appMarkdown(view: AppView): string {
 
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
-    [`${inline(app.kind)} · ${inline(app.ref)}`, home].filter((p) => p !== null).join(" · "),
+    `${inline(app.kind)} · ${inline(app.ref)}${home === null ? "" : ` · ${markdownUrl(home)}`}`,
     `${total} release${total === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
       ? total === 0

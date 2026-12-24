@@ -122,6 +122,38 @@ describe("safeUrl", () => {
     expect(safeUrl(null)).toBeNull();
     expect(safeUrl("")).toBeNull();
   });
+
+  test("drops a URL with whitespace, control or invisible characters inside it", () => {
+    for (const c of ["\n", "\r", "\t", " ", "\x00", "\x1b", "\x7f", "\x85", "\u2028", "\u202e", "\u200b"]) {
+      expect(safeUrl(`https://example.com/a${c}b`)).toBeNull();
+      expect(safeUrl(`/a${c}b`)).toBeNull();
+    }
+    // Feeds pad and wrap <link>; that is not part of the URL.
+    expect(safeUrl("\n  https://example.com/a\n")).toBe("https://example.com/a");
+  });
+
+  test("drops a path that a browser would take to another origin", () => {
+    expect(safeUrl("//evil.example/x")).toBeNull();
+    expect(safeUrl("/\\evil.example/x")).toBeNull();
+    expect(safeUrl("https://good.example\\@evil.example/")).toBeNull();
+  });
+
+  test("drops an http URL that does not parse", () => {
+    expect(safeUrl("https://")).toBeNull();
+    expect(safeUrl("https:///path")).toBeNull();
+    expect(safeUrl("https://example.com:99999/")).toBeNull();
+  });
+
+  test("returns an ordinary URL byte-identical, not normalised", () => {
+    for (const link of [
+      "https://example.com",
+      "HTTPS://Example.com/A_(b)?q=a_b&c=%20#x",
+      "https://user@example.com:443/é",
+      "http://[::1]:8000/",
+    ]) {
+      expect(safeUrl(link)).toBe(link);
+    }
+  });
 });
 
 describe("layout", () => {
