@@ -8,8 +8,10 @@
 //
 // Markdown has no escaping story the way HTML does, and everything here still
 // originates upstream, so `inline` below does the job the `html` tag does
-// there: it is applied to every interpolated value, without exception.
+// there: it is applied to every interpolated value. URLs are the one exception,
+// and go through `markdownUrl`.
 import { inInbox, type App, type ReleaseWithApp } from "../db.js";
+import { oneLine } from "../text.js";
 import { url } from "./auth.js";
 import {
   byDay,
@@ -138,37 +140,83 @@ export function rosterJson(view: RosterView): Record<string, unknown> {
 
 // The characters that change inline rendering. Escaped everywhere rather than
 // per-context, so no caller has to remember which context it is in — `\|` is
-// harmless outside a table, and all of these are escapable in CommonMark.
-const INLINE_SPECIALS = /[\\`*_[\]|]/g;
+// harmless outside a table, and all of these are escapable in CommonMark. An
+// `&` counts only where it would be read as an entity, so "AT&T" stays itself.
+const INLINE_SPECIALS = /[\\`*_[\]|<~]|&(?=#?\w+;)/g;
 
 /**
  * Flatten and escape one upstream value for use *within* a line.
  *
  * The dangerous character in markdown is the newline: a release title carrying
  * one plus a `## ` opens a section a reader — human or model — cannot tell from
- * one we wrote. So whitespace collapses first, then the characters that change
- * inline rendering are escaped.
+ * one we wrote. So `oneLine` goes first, then the characters that change inline
+ * rendering are escaped.
  */
 export function inline(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
-  return String(value)
-    .replaceAll(/\s+/g, " ")
-    .trim()
-    .replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
+  return oneLine(String(value)).replaceAll(INLINE_SPECIALS, (c) => `\\${c}`);
 }
 
 /**
  * As `inline`, for a value that begins a line or a list item and could
  * therefore open a block of its own.
  *
- * Kept separate because the escape is wrong anywhere else: nearly every tag
- * starts with a digit, and `### uv — \0.12.1` is both ugly and broken — a
- * backslash only escapes ASCII punctuation, so `\0` renders literally and the
- * version number arrives corrupted. Only the summary and the highlights need
- * it; headings and table cells already have something in front of them.
+ * Kept separate because the escape is wrong anywhere else: headings and table
+ * cells already have something in front of them. A list number is escaped at its
+ * delimiter, and only where a space or the end follows — a backslash only
+ * escapes ASCII punctuation, so `\1.5.0` would arrive as a corrupted version.
  */
 export function lineStart(value: string | number | null | undefined): string {
-  return inline(value).replace(/^([#>+-]|\d+[.)])/, "\\$1");
+  return inline(value)
+    .replace(/^[#>+-]/, "\\$&")
+    .replace(/^(\d{1,9})([.)])(?= |$)/, "$1\\$2");
+}
+
+const percent = (s: string): string =>
+  s.replaceAll(/./gs, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/**
+ * Percent-encode each run of a delimiter that a later one on the line could
+ * close. `closer` matches up to the end of the last one that can; it is found
+ * once, because looking for one per run is quadratic.
+ */
+function unpair(link: string, after: string, opener: RegExp, closer: RegExp): string {
+  const closed = closer.exec(link + after)?.[0].length ?? 0;
+  return link.replaceAll(opener, (run, at: number) =>
+    at + run.length < closed ? percent(run) : run,
+  );
+}
+
+/**
+ * A `safeUrl` result, for use as a bare link. `after` is the rest of its line.
+ *
+ * Percent-encoded where `inline` would use a backslash, because a backslash is
+ * part of a URL to whoever copies it. Only what would do harm is touched, so an
+ * ordinary URL, `_`, `~` and `()` included, comes out byte-identical.
+ */
+export function markdownUrl(link: string, after = ""): string {
+  // Raw HTML, code, emphasis and table cells; `](` makes a link, and the `;`
+  // completes an entity.
+  let out = link.replaceAll(/[<>`*|]|\](?=\()|(?<=&#?\w+);/g, percent);
+  // An underscore opens emphasis only after punctuation and closes it only
+  // before some, so the one in `/_next/release_notes` does neither. A tilde
+  // closes after anything but punctuation, so the one in `/~user/` only opens.
+  out = unpair(out, after, /(?<![\p{L}\p{N}_])_+/gu, /^.*_(?![\p{L}\p{N}_])/u);
+  out = unpair(out, after, /~+/g, /^.*(?:(?<=[^\s\p{P}$+<=>^`|~])~|~(?![\p{L}\p{N}~]))/u);
+  return (
+    out
+      // Linkifiers leave trailing punctuation out of the link, and a `)` with no
+      // partner. A trailing `?` stays: encoded, it would be part of the path. So
+      // does anything ending a bare host, where `:` encoded is not a port.
+      .replace(/(?<!^https?:\/\/[^/?#]*)[!.,:;_~'"]$/i, percent)
+      .replace(/\)$/, (c) => (link.split(")").length > link.split("(").length ? percent(c) : c))
+  );
+}
+
+/** An app's ref: a feed's is a URL, and a repo's is `owner/repo`. */
+function appRef(app: App, after = ""): string {
+  const link = /^https?:/i.test(app.ref) ? safeUrl(app.ref) : null;
+  return link === null ? inline(app.ref) : markdownUrl(link, after);
 }
 
 /** Blank-line-separated blocks. Empty ones drop out, so no stray double rules. */
@@ -200,8 +248,12 @@ function releaseMarkdown(
   const badge = badges(r);
 
   const link = safeUrl(r.url);
-  const meta = [`id ${r.id}`, timeAgo(r.published_at ?? r.fetched_at, now), link]
-    .filter((p) => p !== null && p !== "")
+  const meta = [
+    `id ${r.id}`,
+    timeAgo(r.published_at ?? r.fetched_at, now),
+    link === null ? "" : markdownUrl(link),
+  ]
+    .filter((p) => p !== "")
     .join(" · ");
 
   return blocks(
@@ -260,11 +312,12 @@ export function appMarkdown(view: AppView): string {
   const { app } = view;
   const { total, inbox, dismissed, history } = view.tallies;
   const shown = shownHistory(view);
-  const home = safeUrl(app.homepage);
+  const link = safeUrl(app.homepage);
+  const home = link === null ? "" : ` · ${markdownUrl(link)}`;
 
   return `${blocks(
     `# ${inline(app.name)}${app.active ? "" : " (removed)"}`,
-    [`${inline(app.kind)} · ${inline(app.ref)}`, home].filter((p) => p !== null).join(" · "),
+    `${inline(app.kind)} · ${appRef(app, home)}${home}`,
     `${total} release${total === 1 ? "" : "s"} · ${inbox} in inbox · ${dismissed} dismissed · ${history} history`,
     shown.length === 0
       ? total === 0
@@ -287,7 +340,7 @@ export function rosterMarkdown(view: RosterView): string {
   const { apps, counts } = view;
   const rows = apps.map(
     (a) =>
-      `| ${a.id} | ${inline(a.name)} | ${inline(a.kind)} | ${inline(a.ref)} | ${a.active ? "active" : "removed"} |`,
+      `| ${a.id} | ${inline(a.name)} | ${inline(a.kind)} | ${appRef(a)} | ${a.active ? "active" : "removed"} |`,
   );
 
   return `${blocks(

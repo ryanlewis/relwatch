@@ -61,18 +61,32 @@ function render(value: unknown): string {
 }
 
 /**
- * Only allow URLs we're willing to put in an href.
+ * Only allow URLs we're willing to put in an href, or print.
  *
  * Release payloads are upstream data: a `javascript:` link in a feed would
- * otherwise become a working XSS vector on the dashboard.
+ * otherwise become a working XSS vector on the dashboard. What comes back is a
+ * well-formed http(s) URL or a path on this origin, on one line and with
+ * nothing invisible in it, because it also goes where nothing escapes it: the
+ * JSON, and a terminal.
+ *
+ * A space, a joiner or an emoji selector is percent-encoded, as a browser would
+ * do: feeds do link to "Release Notes 1.2.html". The rest is refused.
  */
 export function safeUrl(value: string | null): string | null {
   if (!value) return null;
-  const trimmed = value.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  let trimmed = value.trim();
+  if (/^https?:/i.test(trimmed)) {
+    trimmed = trimmed.replaceAll(/ |[\uFE0E\uFE0F\u200C\u200D]/g, encodeURIComponent);
+  }
+  // The backslash is refused with the characters nobody can see: browsers read
+  // it as a slash and other parsers don't, so the two disagree about which host
+  // a link goes to.
+  if (/[\s\\\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}]/u.test(trimmed)) return null;
+  if (/^https?:\/\/[^/]/i.test(trimmed)) return URL.canParse(trimmed) ? trimmed : null;
   // Relative links are ours, so they're fine; anything else (javascript:,
-  // data:, vbscript:) is dropped rather than sanitised.
-  if (trimmed.startsWith("/")) return trimmed;
+  // data:, vbscript:) is dropped rather than sanitised. `//host` is not ours:
+  // it keeps the scheme and changes the origin.
+  if (/^\/(?!\/)/.test(trimmed)) return trimmed;
   return null;
 }
 
