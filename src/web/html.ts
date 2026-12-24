@@ -368,7 +368,11 @@ const SCRIPT = `
       setCount("app-dismissed", data.app.dismissed);
     }
     document.querySelectorAll("[data-dismiss-all-count]").forEach(function (el) {
-      var n = data.app ? data.app.inbox : data.counts ? data.counts.inbox : 0;
+      // Only the count under this page's own filter will do: data.app is the
+      // dismissed release's app and data.counts the whole inbox, and on a
+      // filtered page the button acts on neither.
+      if (!data.scope) return;
+      var n = data.scope.inbox;
       var form = el.closest("form");
       if (n > 0) { el.textContent = String(n); } else if (form) { form.remove(); }
     });
@@ -385,9 +389,11 @@ const SCRIPT = `
     var button = form.querySelector("button");
     if (button) { button.disabled = true; button.dataset.busy = "1"; }
 
+    var bulk = main.querySelector("form[data-dismiss-all]");
     fetch(form.action, {
       method: "POST",
       headers: { accept: "application/json" },
+      body: bulk ? new URLSearchParams(new FormData(bulk)) : undefined,
       credentials: "same-origin",
     })
       .then(function (res) {

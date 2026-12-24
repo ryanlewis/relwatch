@@ -193,8 +193,8 @@ inline script is an enhancement layered over forms that work without it.
 | `GET /roster` | public | The roster; add/remove controls for admins |
 | `GET /healthz` | public | `{ok, apps, releases, inbox, pendingDigest, last_fetch, last_poll}` |
 | `POST /api/releases/:id/dismiss` | admin | |
-| `POST /api/releases/dismiss-all` | admin | Everything currently in the inbox |
-| `POST /api/apps/:id/dismiss-all` | admin | Scoped to one app |
+| `POST /api/releases/dismiss-all` | admin | Everything currently in the inbox, or the part matching optional `verdict` and `app` fields. An unrecognised value is a `400` and dismisses nothing |
+| `POST /api/apps/:id/dismiss-all` | admin | Scoped to one app; takes `verdict` too |
 | `POST /api/apps` | admin | `{kind, ref, name?}` |
 | `DELETE /api/apps/:id` | admin | Soft delete; `POST /api/apps/:id/delete` for forms |
 

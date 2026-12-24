@@ -3,7 +3,7 @@
 // Mutations are plain form POSTs rather than fetch() calls, so the dashboard
 // needs no client JavaScript and no build step. That includes app removal:
 // HTML forms can't issue DELETE, so it is POST /api/apps/:id/delete.
-import { inInbox, type AppKind, type Store, type Verdict } from "../db.js";
+import { inInbox, type AppKind, type InboxScope, type Store, type Verdict } from "../db.js";
 import { BASE_PATH } from "../config.js";
 import { deriveAppName } from "../source/index.js";
 import { identify, requireAdmin, url } from "./auth.js";
@@ -28,8 +28,8 @@ import {
 
 const VERDICTS: readonly Verdict[] = ["major", "interesting", "maintenance"];
 
-function isVerdict(value: string | null): value is Verdict {
-  return value !== null && VERDICTS.some((v) => v === value);
+function isVerdict(value: unknown): value is Verdict {
+  return VERDICTS.some((v) => v === value);
 }
 
 export interface RouteContext {
@@ -81,9 +81,18 @@ function wantsJson(req: Request): boolean {
 /**
  * Result of a dismissal, for the fetch path. Counts come back with it so the
  * page can update its tallies without a second request.
+ *
+ * `scope` is what is left under the filter the request carried, which is the
+ * number that page's dismiss-all button has to show.
  */
-function dismissResult(store: Store, dismissed: number, appId?: number): Response {
+function dismissResult(
+  store: Store,
+  dismissed: number,
+  scope: InboxScope | null,
+  appId?: number,
+): Response {
   const body: Record<string, unknown> = { ok: true, dismissed, counts: store.counts() };
+  if (scope) body["scope"] = { inbox: store.countInbox(scope) };
   if (appId !== undefined) {
     const releases = store.listAppHistory(appId);
     body["app"] = {
@@ -159,24 +168,32 @@ export async function handle(req: Request, ctx: RouteContext): Promise<Response>
       const changed = store.dismiss(id);
       if (wantsJson(req)) {
         const release = store.getRelease(id);
-        return dismissResult(store, changed ? 1 : 0, release?.app_id);
+        // The scope only picks a count here, so an unreadable one costs the
+        // caller that count rather than the dismissal.
+        const scope = await readScope(req, requestUrl.searchParams);
+        return dismissResult(store, changed ? 1 : 0, scope, release?.app_id);
       }
       return redirectBack(req);
     }
 
     if (path === "/api/releases/dismiss-all") {
-      const n = store.dismissAll();
+      const scope = await readScope(req, requestUrl.searchParams);
+      if (!scope) return badScope();
+      const n = store.dismissAll(scope);
       console.log(`[web] dismissed ${n} releases`);
-      return wantsJson(req) ? dismissResult(store, n) : redirectBack(req);
+      return wantsJson(req) ? dismissResult(store, n, scope) : redirectBack(req);
     }
 
     const appDismissMatch = /^\/api\/apps\/(\d+)\/dismiss-all$/.exec(path);
     if (appDismissMatch) {
       const appId = Number(appDismissMatch[1]);
-      const n = store.dismissAll(appId);
+      const sent = await readScope(req, requestUrl.searchParams);
+      if (!sent) return badScope();
+      const scope = { ...sent, appId };
+      const n = store.dismissAll(scope);
       console.log(`[web] dismissed ${n} releases for app ${appId}`);
       return wantsJson(req)
-        ? dismissResult(store, n, appId)
+        ? dismissResult(store, n, scope, appId)
         : redirectBack(req, url(`/app/${appId}`));
     }
 
@@ -289,6 +306,48 @@ async function addApp(req: Request, store: Store): Promise<Response> {
     return Response.json(app, { status: 201 });
   }
   return redirectBack(req, url("/roster"));
+}
+
+/**
+ * The filter a dismissal was sent with, or null if it can't be read.
+ *
+ * Stricter than the `?verdict=` on a page, which falls back to no filter: there
+ * the cost is a longer list, here it is the whole inbox dismissed on a typo. So
+ * a filter that is present but unusable is refused, never dropped, and one in
+ * the query string counts too. No body at all is still "everything".
+ */
+async function readScope(req: Request, params: URLSearchParams): Promise<InboxScope | null> {
+  const fields = new Map<string, unknown>(params);
+  try {
+    if ((await req.clone().text()) !== "") {
+      const isJson = (req.headers.get("content-type") ?? "").includes("application/json");
+      const body: unknown = isJson ? await req.json() : Object.fromEntries(await req.formData());
+      if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
+      for (const [k, v] of Object.entries(body)) fields.set(k, v);
+    }
+  } catch {
+    return null;
+  }
+
+  const scope: InboxScope = {};
+  if (fields.has("verdict")) {
+    const verdict = fields.get("verdict");
+    if (!isVerdict(verdict)) return null;
+    scope.verdict = verdict;
+  }
+  if (fields.has("app")) {
+    const app = String(fields.get("app"));
+    if (!/^[1-9]\d*$/.test(app)) return null;
+    scope.appId = Number(app);
+  }
+  return scope;
+}
+
+function badScope(): Response {
+  return new Response(
+    `nothing dismissed: verdict must be one of ${VERDICTS.join(", ")}, and app an app id\n`,
+    { status: 400 },
+  );
 }
 
 /** Accept both a form POST from the dashboard and a JSON POST from curl. */
