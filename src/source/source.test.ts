@@ -508,8 +508,10 @@ describe("parseFeed — what real feeds contain", () => {
   });
 
   test("still refuses a feed that expands entities without end", () => {
-    const bomb = `<!DOCTYPE r [<!ENTITY big "${"z".repeat(9000)}">]>${rss(`<guid>g</guid><title>${"&big;".repeat(20)}</title>`)}`;
-    expect(() => parseFeed(bomb, FEED)).toThrow(SourceError);
+    const dtd = `<!DOCTYPE r [<!ENTITY big "${"z".repeat(9000)}">]>`;
+    const item = `<item><guid>g</guid><title>${"&big;".repeat(2)}</title></item>`;
+    // Spread over many items, since the limit has to hold for the feed.
+    expect(() => parseFeed(`${dtd}<rss><channel>${item.repeat(20)}</channel></rss>`, FEED)).toThrow(SourceError);
   });
 
   test("keeps an item whose only identity is a link with an attribute", () => {
@@ -518,8 +520,16 @@ describe("parseFeed — what real feeds contain", () => {
   });
 
   test("reads xhtml notes with their markup in order", () => {
-    const content = '<content type="xhtml"><div xmlns="x"><h2>Fixes</h2><p>a &amp; <b>b</b></p><h2>New</h2></div></content>';
-    expect(only(atom(`<id>i</id>${content}`))?.notes).toBe("<h2>Fixes</h2><p>a &amp; <b>b</b></p><h2>New</h2>");
+    const markup = '<div xmlns="x"><h2>Fixes</h2><p>a &amp; <b>b</b></p><h2>New</h2></div>';
+    expect(only(atom(`<id>i</id><content type="xhtml">${markup}</content>`))?.notes).toBe(markup);
+  });
+
+  test("notes with unescaped markup keep every word", () => {
+    // Read as a tree, this is "This releasePython 3.8", which is what triage
+    // would have judged the release on.
+    const notes = "This release <b>drops</b> Python 3.8";
+    expect(only(rss(`<guid>g</guid><description>${notes}</description>`))?.notes).toBe(notes);
+    expect(only(atom(`<id>i</id><content><div>${notes}</content>`))?.notes).toBe(`<div>${notes}`);
   });
 
   test("tries the summary when the content is empty", () => {
@@ -527,21 +537,42 @@ describe("parseFeed — what real feeds contain", () => {
     expect(only(atom("<id>i</id><content/><summary>s</summary>"))?.notes).toBe("s");
   });
 
-  test("a feed with an unclosed div still parses", () => {
-    // Undecoded, as it always was, rather than losing the feed over its notes.
-    expect(only(atom("<id>i</id><title>v1&#8217;</title><content><div>open</content>"))).toMatchObject({
-      ext_id: "i",
-      title: "v1&#8217;",
-    });
+  test("notes that never close lose the notes, not the release or the feed", () => {
+    const xml = "<feed><entry><title>v1&#38;</title><id>1</id><content>a</entry><entry><id>2</id></entry></feed>";
+    expect(parseFeed(xml, FEED)).toMatchObject([
+      { ext_id: "1", title: "v1&#38;", notes: null },
+      { ext_id: "2" },
+    ]);
   });
 
-  test("mismatched divs do not put one release's text under another's id", () => {
-    const contents = ["<div>a</p>", "x", "b</div><p>"];
+  test("tags crossed between entries do not mix the entries up", () => {
+    // Stored, this would stay: a row is never updated once it is in.
+    const contents = ["<div>a", "x</p>", "b</div><p>"];
     const entries = contents.map(
-      (c, i) => `<entry><id>${i + 1}</id><title>${i + 1}</title><content>${c}</content></entry>`,
+      (c, i) => `<entry><id>${i + 1}</id><content>${c}</content><title>v${i + 1}</title></entry>`,
     );
-    const xml = `<feed>${entries.join("")}</feed>`;
-    expect(parseFeed(xml, FEED).map((r) => [r.ext_id, r.title])).toEqual([["1", "1"], ["2", "2"], ["3", "3"]]);
+    expect(parseFeed(`<feed>${entries.join("")}</feed>`, FEED)).toMatchObject([
+      { ext_id: "1", title: "v1", notes: "<div>a" },
+      { ext_id: "2", title: "v2", notes: "x</p>" },
+      { ext_id: "3", title: "v3", notes: "b</div><p>" },
+    ]);
+  });
+
+  test("finds an id that follows notes with an unclosed tag", () => {
+    expect(only(atom("<content><div>a</content><id>1</id>"))?.ext_id).toBe("1");
+    // With a link to go by it was stored under that, so it still is.
+    expect(only(atom('<link href="/a"/><content><div>a</content><id>1</id>'))?.ext_id).toBe("/a");
+  });
+
+  test("reads entities the feed declares for itself", () => {
+    const dtd = '<!DOCTYPE rss [<!ENTITY app "Forgejo">]>\r\n';
+    const item = "<guid>&app;-1</guid><title>&app; 1</title><description>&app;</description>";
+    expect(only(dtd + rss(item))).toMatchObject({ ext_id: "Forgejo-1", title: "Forgejo 1", notes: "Forgejo" });
+  });
+
+  test("a feed cut off partway is an error, not a shorter feed", () => {
+    // Its ETag would otherwise be stored, and the missing half never asked for.
+    expect(() => parseFeed("<feed><entry><id>1</id></entry><entry><id>2</id>", FEED)).toThrow(SourceError);
   });
 
   test("an empty or unreadable date does not hide the next one", () => {
@@ -578,7 +609,7 @@ describe("parseFeed — what real feeds contain", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       parseFeed("<rss><channel><item><title>x</title></item><item/><item><guid>g</guid></item></channel></rss>", FEED);
-      expect(warn.mock.calls).toEqual([[`[source] ${FEED}: skipped 2 of 3 items with no id or link`]]);
+      expect(warn.mock.calls).toEqual([[`[source] ${FEED}: skipped 2 of 3 items it could not identify`]]);
       warn.mockClear();
       parseFeed(ATOM, FEED);
       expect(warn).not.toHaveBeenCalled();
