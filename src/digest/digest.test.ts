@@ -696,6 +696,30 @@ describe("runDigest", () => {
     store.close();
   });
 
+  test("a refusal whose body cannot be read is still reported by its status", async () => {
+    // Losing the 502 to the read error would leave a status of 0, which says the
+    // hub never answered and sends the operator to look at the network.
+    const store = storeWithReleases(["major"]);
+    const alerts: string[] = [];
+    install((_input, init) => {
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (body.includes('"ntfy"')) {
+        alerts.push(body);
+        return Promise.resolve(new Response(null, { status: 202 }));
+      }
+      const cut = new ReadableStream({ start: (c) => c.error(new Error("connection reset")) });
+      return Promise.resolve(new Response(cut, { status: 502 }));
+    });
+
+    const result = await runDigest(store, { key: KEY, base: BASE, dryRun: false });
+
+    expect(result.result).toEqual({ ok: false, status: 502, error: "Hubbub 502: " });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain("Hubbub 502");
+    expect(store.digestSet()).toHaveLength(1);
+    store.close();
+  });
+
   test("survives the alert failing too, rather than throwing out of the job", async () => {
     const store = storeWithReleases(["major"]);
     install(failingFetch); // both the send and the alert are dead
