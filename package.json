@@ -14,9 +14,9 @@
     "build:linux": "rm -f relwatch-linux && v=$(cat .bun-version) && mise exec bun@$v -- bun build --compile --target=bun-linux-x64 --outfile relwatch-linux src/index.ts && { got=$(BUN_BE_BUN=1 ./relwatch-linux --version) && echo \"relwatch-linux embeds bun $got, .bun-version is $v\" && [ \"$got\" = \"$v\" ] || { rm -f relwatch-linux; exit 1; }; }"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.0",
-    "@ai-sdk/openai": "^4.0.0",
-    "ai": "^7.0.0",
+    "@ai-sdk/anthropic": "^4.0.126",
+    "@ai-sdk/openai": "^4.0.142",
+    "ai": "^7.1.16",
     "croner": "^11.0.0",
     "fast-xml-parser": "^5.10.1",
     "p-limit": "^7.3.0",
