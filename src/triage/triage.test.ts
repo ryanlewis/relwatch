@@ -728,7 +728,8 @@ describe("AiSdkProvider — over HTTP", () => {
         return { requests: bodies.length, status: err instanceof ProviderError ? err.status : null };
       };
 
-      expect(await failWith("server_error")).toEqual({ requests: 3, status: undefined });
+      // The SDK's status for a code that names none; a 5xx is retried.
+      expect(await failWith("server_error")).toEqual({ requests: 3, status: 500 });
       expect(await failWith("503")).toEqual({ requests: 3, status: 503 });
       expect(await failWith("rate_limit_exceeded")).toEqual({ requests: 3, status: 429 });
       // Our own bad request: the same answer every time.
