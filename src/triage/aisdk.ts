@@ -134,20 +134,20 @@ const openaiGenerate: Generate = async (prompt, abortSignal) => {
   //
   // Partials are discarded deliberately — the dashboard has no use for a
   // half-formed triage; draining is the point.
-  for await (const partial of stream.partialObjectStream) void partial;
+  for await (const _ of stream.partialObjectStream);
 
   if (failure !== undefined) throw failure;
   try {
     return await stream.object;
   } catch (err) {
     // A stream that ends without its closing event is still reported as
-    // finished, with reason "other" ("error" if the server failed part-way),
-    // and its half an answer then fails to parse like a bad one. There is
-    // nothing complete to repair, so it goes to the backoff loop instead. Only
-    // here: without a stream, "other" is just a stop reason the SDK can't map.
+    // finished, with reason "interrupted" ("error" if the server failed
+    // part-way), and its half an answer then fails to parse like a bad one.
+    // There is nothing complete to repair, so it goes to the backoff loop
+    // instead. Not "other": that is just a stop reason the SDK can't map.
     if (
       NoObjectGeneratedError.isInstance(err) &&
-      (err.finishReason === "other" || err.finishReason === "error")
+      (err.finishReason === "interrupted" || err.finishReason === "error")
     ) {
       throw new ProviderError(`reply cut off in transit: ${err.message}`);
     }
@@ -187,10 +187,9 @@ export function isRepairable(err: unknown): err is NoObjectGeneratedError {
 export function asProviderError(err: unknown): ProviderError {
   if (err instanceof ProviderError) return err;
 
-  const event = err instanceof Error ? undefined : StreamErrorEvent.safeParse(err).data;
-  const message = err instanceof Error ? err.message : (event?.message ?? describe(err));
-  const status = extractStatus(err) ?? (event ? statusFromCode(event) : undefined);
-  const wrapped = new ProviderError(message, status, {
+  const message =
+    err instanceof Error ? err.message : (StreamError.safeParse(err).data?.message ?? describe(err));
+  const wrapped = new ProviderError(message, extractStatus(err), {
     // A complete answer that doesn't fit the schema has no status either, but
     // it is not a transport error. Read as one, a failed repair sends the
     // backoff loop round to buy the call and its repair again: six calls for
@@ -202,46 +201,13 @@ export function asProviderError(err: unknown): ProviderError {
   return wrapped;
 }
 
-const ServerError = z.object({
-  message: z.string(),
-  code: z.unknown().optional(),
-  type: z.unknown().optional(),
-});
-
 /**
- * A Responses stream that fails once output has started. The SDK turns an
- * earlier failure into an APICallError, but hands these over as the raw event,
- * whose error sits in one of three places.
+ * A Responses stream that fails once output has started. The response has
+ * already said 200, so the SDK turns an earlier failure into an APICallError but
+ * hands these over as a plain object: the server's message, and in `statusCode`
+ * the status its code amounts to.
  */
-const StreamErrorEvent = z.union([
-  z.object({ response: z.object({ error: ServerError }) }).transform((e) => e.response.error),
-  z.object({ error: ServerError }).transform((e) => e.error),
-  ServerError,
-]);
-
-/** What a code or type has to mention to mean a status. The first match wins. */
-const STATUS_TERMS: readonly [RegExp, number][] = [
-  [/rate_limit|insufficient_quota/, 429],
-  [/authentication/, 401],
-  [/permission/, 403],
-  [/not_found/, 404],
-  [/invalid|bad_request|context_length/, 400],
-];
-
-/**
- * The HTTP status a stream error amounts to. The response has already said 200,
- * so the code is all there is.
- *
- * The terms and their order are the ones @ai-sdk/openai applies to the same
- * event before any output, so a refusal costs one call whenever it arrives. The
- * SDK doesn't export them. Its remaining terms are all 5xx: here those have no
- * status, which is retried just the same.
- */
-function statusFromCode({ code, type }: z.infer<typeof ServerError>): number | undefined {
-  if (/^[45]\d\d$/.test(String(code))) return Number(code);
-  const words = `${String(code)} ${String(type)}`.toLowerCase();
-  return STATUS_TERMS.find(([term]) => term.test(words))?.[1];
-}
+const StreamError = z.object({ message: z.string() });
 
 /** Any other thrown value. `String()` would store an object as "[object Object]". */
 function describe(value: unknown): string {
