@@ -204,7 +204,7 @@ async function openPage(store: Store, path: string, sentAs = ADMIN): Promise<Scr
   const window = {
     fetch: fetchPage,
     setTimeout: (fn: () => void) => fn(),
-    location: { reload: () => void reloads++ },
+    location: { reload: () => { reloads++; } },
   };
   // oxlint-disable-next-line no-implied-eval -- our own script, from our own page
   new Function("document", "window", "HTMLFormElement", "FormData", "fetch", script)(

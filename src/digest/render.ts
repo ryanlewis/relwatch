@@ -184,6 +184,15 @@ function buildTitle(counts: Map<Verdict | "untriaged", number>, total: number): 
 }
 
 /**
+ * An upstream string for the text part. Flattened first: a summary with a
+ * newline in it could otherwise print an archive line that nobody can tell from
+ * ours.
+ */
+function field(s: string): string {
+  return shortenText(oneLine(s), MESSAGE_FIELD_BYTES);
+}
+
+/**
  * The text/plain part: counts and the major items, not the whole digest again.
  *
  * It has its own cap, so it can run out of room for majors the HTML part does
@@ -206,9 +215,6 @@ function buildMessage(
   const major = included
     .filter((r) => r.verdict === "major")
     .map((r) => {
-      // Flattened first: a summary with a newline in it could otherwise print
-      // an archive line that nobody can tell from ours.
-      const field = (s: string): string => shortenText(oneLine(s), MESSAGE_FIELD_BYTES);
       const name = field(r.app_name);
       const tag = field(r.tag ?? r.title ?? "(untitled)");
       const line = `- ${name} ${tag}${r.breaking ? " [breaking]" : ""}`.trimEnd();

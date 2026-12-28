@@ -189,7 +189,7 @@ Responses requires `stream: true` and `store: false` so it must use
 nothing is pulled from the response until something consumes it, so
 `await stream.object` alone never settles, produces no error, writes no log
 line, and pins a core. It presents as unexplained CPU rather than a stuck job.
-The `for await (… ) void partial` loop is not stylistic.
+The empty `for await` loop is not stylistic.
 
 A failed triage stores `triage_error`, leaves `triaged_at` NULL for a later
 sweep, and never drops the release — it renders as "not triaged".

@@ -19,10 +19,12 @@
       // A test awaits in a loop because its requests share one store and are
       // read in order, and copies in a map because its rows are few. As
       // standing warnings these hid any new one, so the two are off here only.
+      // A helper stays in the describe block it serves, capture or no capture.
       "files": ["**/*.test.ts"],
       "rules": {
         "no-await-in-loop": "off",
-        "oxc/no-map-spread": "off"
+        "oxc/no-map-spread": "off",
+        "unicorn/consistent-function-scoping": "off"
       }
     }
   ],

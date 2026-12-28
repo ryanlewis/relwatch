@@ -134,7 +134,7 @@ const openaiGenerate: Generate = async (prompt, abortSignal) => {
   //
   // Partials are discarded deliberately — the dashboard has no use for a
   // half-formed triage; draining is the point.
-  for await (const partial of stream.partialObjectStream) void partial;
+  for await (const _ of stream.partialObjectStream);
 
   if (failure !== undefined) throw failure;
   try {
